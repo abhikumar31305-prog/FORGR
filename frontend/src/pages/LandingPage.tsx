@@ -112,8 +112,6 @@ export const LandingPage: React.FC = () => {
   const navigate = useNavigate()
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('annual')
-  const [managedStudents, setManagedStudents] = useState<number>(500)
   const [activeFaq, setActiveFaq] = useState<number | null>(0)
   const [activeBenefitTab, setActiveBenefitTab] = useState<'students' | 'faculty' | 'placement' | 'recruiters'>('students')
 
@@ -162,7 +160,6 @@ export const LandingPage: React.FC = () => {
             <a href="#benefits" onClick={(e) => scrollToSection(e, 'benefits')}>Benefits</a>
             <a href="#stats" onClick={(e) => scrollToSection(e, 'stats')}>Achievements</a>
             <a href="#testimonials" onClick={(e) => scrollToSection(e, 'testimonials')}>Testimonials</a>
-            <a href="#pricing" onClick={(e) => scrollToSection(e, 'pricing')}>Pricing</a>
             <a href="#faq" onClick={(e) => scrollToSection(e, 'faq')}>FAQ</a>
           </nav>
 
@@ -845,150 +842,7 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* ── 8. PRICING ──────────────────────────────────────────────────── */}
-      <section id="pricing" className="landing-section dark-bg">
-        <div className="landing-container">
-          <motion.div
-            className="section-header center"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true, amount: 0.2 }}
-            variants={fadeInUp}
-          >
-            <span className="section-eyebrow">CAMPUS LICENSING</span>
-            <h2 className="section-title">Simple, Transparent Per-Student Pricing</h2>
-            <p className="section-subtitle">
-              Predictable pricing based on the active student profiles your institution manages. Scale from departmental pilots to university-wide adoption.
-            </p>
-
-            <div className="pricing-toggle-wrap">
-              <span className={billingCycle === 'monthly' ? 'active' : ''}>Monthly Billing</span>
-              <button
-                className={`toggle-switch ${billingCycle === 'annual' ? 'on' : ''}`}
-                onClick={() => setBillingCycle(billingCycle === 'annual' ? 'monthly' : 'annual')}
-                aria-label="Toggle billing cycle"
-              >
-                <span className="switch-handle" />
-              </button>
-              <span className={billingCycle === 'annual' ? 'active' : ''}>
-                Annual Billing <span className="discount-badge">Save 20%</span>
-              </span>
-            </div>
-          </motion.div>
-
-          {/* Interactive Managed Student Profile Pricing Calculator */}
-          <motion.div
-            className="pricing-calculator-card glowing-border"
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true, amount: 0.2 }}
-            variants={fadeInUp}
-          >
-            <div className="pricing-calc-header">
-              <h3 className="pricing-calc-title">
-                Estimate Your Institution's Plan
-              </h3>
-              <p className="pricing-calc-desc">
-                Adjust the slider or enter the total number of student profiles managed in your institution:
-              </p>
-            </div>
-
-            <div className="pricing-calc-inner">
-              <div className="pricing-calc-top-row">
-                <div>
-                  <span className="pricing-calc-lbl">
-                    Managed Student Profiles
-                  </span>
-                  <div className="pricing-calc-val">
-                    <span>{managedStudents.toLocaleString()}</span>
-                    <span className="pricing-calc-unit">profiles</span>
-                  </div>
-                </div>
-
-                <div className="pricing-calc-input-wrap">
-                  <label htmlFor="student-input">Type Count:</label>
-                  <input
-                    id="student-input"
-                    type="number"
-                    min="10"
-                    max="50000"
-                    step="10"
-                    value={managedStudents}
-                    onChange={(e) => setManagedStudents(Math.max(1, Number(e.target.value) || 0))}
-                    className="pricing-input"
-                  />
-                </div>
-              </div>
-
-              {/* Slider Control */}
-              <input
-                type="range"
-                min="50"
-                max="10000"
-                step="50"
-                value={managedStudents}
-                onChange={(e) => setManagedStudents(Number(e.target.value))}
-                className="pricing-range-slider"
-              />
-
-              <div className="pricing-slider-markers">
-                <span>50 profiles</span>
-                <span>2,500 profiles</span>
-                <span>5,000 profiles</span>
-                <span>10,000+ profiles</span>
-              </div>
-            </div>
-
-            {/* Calculated Breakdown */}
-            {(() => {
-              const baseRate = managedStudents <= 500 ? 1.50 : managedStudents <= 2500 ? 1.20 : 0.90
-              const effectiveRate = billingCycle === 'annual' ? baseRate * 0.8 : baseRate
-              const totalMonthly = Math.round(managedStudents * effectiveRate)
-              return (
-                <div className="pricing-breakdown-grid">
-                  <div className="pricing-stat-subbox">
-                    <div className="pricing-breakdown-lbl">Effective Rate Per Managed Profile</div>
-                    <div className="pricing-breakdown-val">
-                      ${effectiveRate.toFixed(2)} <span className="pricing-breakdown-sub">/ profile / mo</span>
-                    </div>
-                    <div className="pricing-breakdown-tag">
-                      {managedStudents <= 500 ? 'Departmental pilot' : managedStudents <= 2500 ? 'Campus volume discount' : 'University enterprise tier'}
-                    </div>
-                  </div>
-
-                  <div className="pricing-stat-accentbox">
-                    <div className="pricing-breakdown-lbl">Estimated Total Billing</div>
-                    <div className="pricing-breakdown-bigval">
-                      ${totalMonthly.toLocaleString()} <span className="pricing-breakdown-sub">/ month</span>
-                    </div>
-                    <div className="pricing-breakdown-note">
-                      {billingCycle === 'annual' ? `Billed annually ($${(totalMonthly * 12).toLocaleString()}/yr — 20% saved)` : 'Billed monthly per active profile'}
-                    </div>
-                  </div>
-
-                  <div style={{ textAlign: 'center' }}>
-                    <button
-                      onClick={handlePortalNavigate}
-                      className="landing-btn-hero-primary"
-                      style={{ width: '100%', justifyContent: 'center', padding: '1rem 1.5rem' }}
-                    >
-                      <span>Explore Institutional Access</span>
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M5 12h14M12 5l7 7-7 7" />
-                      </svg>
-                    </button>
-                    <div className="pricing-btn-subnote">
-                      Includes all 6 role portals, attendance tracking, skill assessments, and placement reports
-                    </div>
-                  </div>
-                </div>
-              )
-            })()}
-          </motion.div>
-        </div>
-      </section>
-
-      {/* ── 9. FAQ ──────────────────────────────────────────────────────── */}
+      {/* ── 8. FAQ ──────────────────────────────────────────────────────── */}
       <section id="faq" className="landing-section">
         <div className="landing-container">
           <motion.div
@@ -1146,7 +1000,6 @@ export const LandingPage: React.FC = () => {
               <h4 className="footer-heading">Overview</h4>
               <a href="#benefits" onClick={(e) => scrollToSection(e, 'benefits')}>Benefits</a>
               <a href="#stats" onClick={(e) => scrollToSection(e, 'stats')}>Achievements</a>
-              <a href="#pricing" onClick={(e) => scrollToSection(e, 'pricing')}>Pricing</a>
               <a href="#faq" onClick={(e) => scrollToSection(e, 'faq')}>FAQ</a>
             </div>
           </div>

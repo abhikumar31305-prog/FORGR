@@ -16,8 +16,7 @@
   * **Academic Risk / Backlog Predictor**: Identifies at-risk students before semester examinations.
   * **Placement Probability Classifier**: Predicts placement readiness based on academic & skill metrics.
   * **Career Recommendation Engine**: TF-IDF semantic role mapping for tailored career paths.
-* **Institutional Monetization**: Tiered profile quotas (Starter 500, Growth 2,500, Enterprise 10,000+) powered by Razorpay with simulation mode support.
-* **Bulk Ingestion**: Master student CSV bulk ingestion with automatic column detection, atomic rollback, and quota validation.
+* **Bulk Ingestion**: Master student CSV bulk ingestion with automatic column detection and atomic rollback.
 * **Compliance & Audit**: DPDP Act / GDPR consent tracking and audit logging.
 
 ---

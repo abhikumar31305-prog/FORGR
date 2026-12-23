@@ -36,7 +36,7 @@ npm run build
 
 ## Environment Variables
 
-- `VITE_API_BASE_URL`: FastAPI backend base URL. Default in code is `http://127.0.0.1:8000`.
+- `VITE_API_BASE_URL`: Optional FastAPI backend base URL override. Production defaults to `https://forgr-backend-06sp.onrender.com`; local development uses the Vite proxy/local API.
 
 ## Route Map
 

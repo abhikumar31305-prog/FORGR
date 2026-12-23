@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { getApiBaseUrl } from '../../api/client'
 import { useAuth } from '../../context/useAuth'
 import { getStudentDashboardData } from '../../services/dashboardApi'
 import { getStudents } from '../../services/studentsApi'
@@ -753,7 +754,7 @@ export function StudentDashboardPage() {
                 onChange={(e) => setResumeLink(e.target.value)}
                 placeholder="https://linkedin.com/in/username"
               />
-              {resumeLink && <a className="fg-inline-link" href={`${import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'}${resumeLink}`} target="_blank" rel="noreferrer">Open current resume / profile ↗</a>}
+              {resumeLink && <a className="fg-inline-link" href={`${getApiBaseUrl()}${resumeLink}`} target="_blank" rel="noreferrer">Open current resume / profile ↗</a>}
               <label htmlFor="resume-upload" className="fg-upload-label">Upload resume (PDF, DOC, DOCX)</label>
               <input
                 id="resume-upload"

@@ -21,7 +21,6 @@ from main import app
 from database import SessionLocal
 import models
 import crud
-from API.billing import get_or_create_subscription
 
 TEST_PASSWORD = os.getenv("FORGR_TEST_PASSWORD", "forgr-test-password")
 
@@ -46,14 +45,8 @@ class TestBulkImportCoverage:
         self.faculty_token = _login(self.client, "faculty@forgr.app")
         self.recruiter_token = _login(self.client, "recruiter@forgr.app")
 
-        # Ensure admin has adequate profile capacity
         db = SessionLocal()
         try:
-            sub = get_or_create_subscription(db, "admin@forgr.app")
-            sub.profile_limit = 50000
-            sub.status = "active"
-            sub.current_period_end = datetime.utcnow() + timedelta(days=365)
-
             student_user = db.query(models.User).filter_by(email="student_cov@forgr.app").first()
             if not student_user:
                 student_user = models.User(
@@ -129,70 +122,46 @@ class TestBulkImportCoverage:
         assert res.status_code == 400
         assert "Explicit confirmation is required" in res.json()["detail"]
 
-    # ── 2. QUOTA & SUBSCRIPTION TESTS ───────────────────────────────────
+    # ── 2. IMPORT ACCESS WITHOUT BILLING ────────────────────────────────
 
-    def test_quota_exceeded_returns_402_payment_required(self):
-        """Importing rows that would exceed the administrator's profile limit must return 402."""
+    def test_expired_legacy_subscription_does_not_block_student_import(self):
+        """Retained legacy billing records must not gate student imports."""
         db = SessionLocal()
         try:
-            sub = get_or_create_subscription(db, "admin@forgr.app")
-            original_limit = sub.profile_limit
-            original_status = sub.status
-            # Set a very low profile limit
-            sub.profile_limit = 5
-            sub.status = "active"
-            sub.current_period_end = datetime.utcnow() + timedelta(days=30)
+            admin = db.query(models.User).filter_by(email="admin@forgr.app").first()
+            sub = db.query(models.Subscription).filter_by(
+                institution_id=admin.institution_id
+            ).first()
+            if sub is None:
+                sub = models.Subscription(
+                    institution_id=admin.institution_id,
+                    admin_email=admin.email,
+                    plan_id="trial",
+                    billing_cycle="monthly",
+                    profile_limit=1,
+                    status="expired",
+                    trial_end=datetime.utcnow() - timedelta(days=1),
+                )
+                db.add(sub)
+            else:
+                sub.profile_limit = 1
+                sub.status = "expired"
+                sub.current_period_end = datetime.utcnow() - timedelta(days=1)
             db.commit()
 
             csv_rows = ["student_id,name,email,department,year"]
-            for i in range(10):
-                csv_rows.append(f"QUOTA_{i},Student {i},quota_{i}@test.com,CSE,1")
+            for i in range(2):
+                csv_rows.append(f"NO_BILLING_{i},Student {i},no_billing_{i}@test.com,CSE,1")
             csv_data = "\n".join(csv_rows).encode("utf-8")
 
             res = self.client.post(
                 "/api/bulk-import/execute-import",
                 data={"dataset_type": "students", "import_mode": "upsert"},
-                files={"file": ("quota_test.csv", csv_data, "text/csv")},
+                files={"file": ("no_billing.csv", csv_data, "text/csv")},
                 headers=_auth(self.admin_token),
             )
-            assert res.status_code == 402
-            assert "capacity" in res.json()["detail"].lower() or "quota" in res.json()["detail"].lower()
-
+            assert res.status_code == 200, res.text
         finally:
-            # Restore original subscription status
-            sub = get_or_create_subscription(db, "admin@forgr.app")
-            sub.profile_limit = 50000
-            sub.status = "active"
-            sub.current_period_end = datetime.utcnow() + timedelta(days=365)
-            db.commit()
-            db.close()
-
-    def test_expired_subscription_returns_402_payment_required(self):
-        """Admin with an expired subscription must be blocked from importing with 402."""
-        db = SessionLocal()
-        try:
-            sub = get_or_create_subscription(db, "admin@forgr.app")
-            sub.status = "expired"
-            sub.current_period_end = datetime.utcnow() - timedelta(days=5)
-            db.commit()
-
-            csv_data = b"student_id,name,email,department,year\nEXP_01,Exp Student,exp@test.com,CSE,1\n"
-            res = self.client.post(
-                "/api/bulk-import/execute-import",
-                data={"dataset_type": "students", "import_mode": "upsert"},
-                files={"file": ("students.csv", csv_data, "text/csv")},
-                headers=_auth(self.admin_token),
-            )
-            assert res.status_code == 402
-            assert "subscription" in res.json()["detail"].lower()
-
-        finally:
-            # Restore active subscription
-            sub = get_or_create_subscription(db, "admin@forgr.app")
-            sub.status = "active"
-            sub.current_period_end = datetime.utcnow() + timedelta(days=365)
-            sub.profile_limit = 50000
-            db.commit()
             db.close()
 
     # ── 3. EXECUTION TESTS ──────────────────────────────────────────────

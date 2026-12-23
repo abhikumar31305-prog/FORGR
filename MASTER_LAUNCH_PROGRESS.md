@@ -226,3 +226,24 @@ The fix is pushed in `eff1dd66a98a26fb1a2722d44b26102581b35716`; CI run 20 passe
 ### Demo account credentials
 
 No shared demo password is documented or exposed. Production/staging seed passwords are generated as deployment secrets; a known static demo password must not be added to the public deployment. Once the backend is healthy, a staging demo credential should be provisioned through a private, authorized secret/reset workflow, not committed to code or made a production default.
+
+## Payment feature removal and deployment follow-up - 2026-12-23
+
+**Payment status: REMOVED from active application code.**
+
+- Removed the Razorpay billing API, order/verification/webhook/simulation routes, payment UI, billing navigation, landing-page pricing calculator, checkout SDK include, and payment environment variables.
+- Student and cohort imports no longer depend on subscription status or payment quotas. Negative coverage verifies legacy expired subscription records do not block import.
+- Historical subscription/payment tables and Alembic migrations are intentionally retained as inert compatibility data; no deployed database history was rewritten or billing records deleted.
+- Render startup no longer requires payment credentials. `FORGR_ALLOWED_HOSTS` is set to `forgr-backend-06sp.onrender.com`.
+- The frontend production fallback now targets `https://forgr-backend-06sp.onrender.com`; bulk-import file downloads share the same configured API base URL.
+- Vercel settings could not be inspected because the dashboard requires sign-in. If the Vercel project has an explicit `VITE_API_BASE_URL`, change it to `https://forgr-backend-06sp.onrender.com` and redeploy; the code fallback is used only when no override is configured.
+- Render service `forgr-backend-06sp` previously had a failed deploy due to the production billing guard. Redeployment after these changes must still be confirmed in Render; no live deployment is claimed here.
+- Available Render database `forgr-db-06sp` was shown as Free and set to expire January 22, 2027. This change did not modify the database or verify prior data recovery.
+
+### Verification after payment removal
+
+- Backend: **70 passed**; disposable SQLite migration and Python compilation passed.
+- Frontend: ESLint passed, **10 tests passed**, and production build/TypeScript checks passed.
+- Production-mode app import succeeded without Razorpay/payment environment variables; `/health` returned HTTP 200 when called with the HTTPS-forwarding header, and the OpenAPI paths contained no `/api/billing` endpoints.
+- A failed local smoke-probe assertion was corrected: FastAPI's lazy included-router objects are not route entries; the endpoint absence check now reads the generated OpenAPI paths. This was a probe issue, not an application failure.
+- PostgreSQL migration, Render deployment health, and a full browser end-to-end pass remain **NOT TESTED**.

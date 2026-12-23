@@ -1,4 +1,4 @@
-import { apiRequest, getEffectiveAccessToken } from '../api/client'
+import { apiRequest, getApiBaseUrl, getEffectiveAccessToken } from '../api/client'
 
 export interface CohortAnalysisReport {
   cohort_health: string
@@ -34,7 +34,7 @@ export interface BulkImportResponse {
   analysis_report?: CohortAnalysisReport
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
+const API_BASE_URL = getApiBaseUrl()
 
 export type BulkDatasetType =
   | 'unified'

@@ -156,7 +156,6 @@ export function AppLayout({ children }: { children: ReactNode }) {
     location.pathname === '/admin/bulk-import' ? 'Bulk Import' :
     location.pathname === '/admin/import-history' ? 'Import History' :
     location.pathname === '/admin/audit-logs' ? 'Audit Logs' :
-    location.pathname === '/admin/billing' ? 'Billing' :
     location.pathname === '/super-admin' ? 'Institutions' :
     'Overview'
 

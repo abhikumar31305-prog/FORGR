@@ -1,6 +1,6 @@
 import type { UserSession } from '../types/auth'
 
-const DEFAULT_PRODUCTION_API_URL = 'https://forgr-backend-piho.onrender.com'
+const DEFAULT_PRODUCTION_API_URL = 'https://forgr-backend-06sp.onrender.com'
 
 function resolveApiBaseUrl(): string {
   const envUrl = (import.meta.env.VITE_API_BASE_URL ?? '').trim()
@@ -16,6 +16,10 @@ function resolveApiBaseUrl(): string {
 
 const CONFIGURED_API_URL = resolveApiBaseUrl()
 const SESSION_STORAGE_KEY = 'forgr_user_session'
+
+export function getApiBaseUrl(): string {
+  return CONFIGURED_API_URL
+}
 
 let accessToken = ''
 let unauthorizedHandler: (() => void) | null = null

@@ -415,7 +415,7 @@ class ConsentRecord(Base):
     policy_version: Mapped[str] = mapped_column(String(16), default="1.0", nullable=False)
 
 
-# ── Subscriptions & Razorpay Billing ──────────────────────────────────
+# Legacy billing records remain mapped to preserve existing database data.
 
 
 class Subscription(Base):

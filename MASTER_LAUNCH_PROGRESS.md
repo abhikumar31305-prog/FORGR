@@ -196,3 +196,17 @@ The backend Dockerfile referenced `alembic/` and `alembic.ini` at the repository
 - Confirm Render's latest deployment logs and obtain a successful `/health` response before considering staging operational.
 - PostgreSQL migrations and real Razorpay sandbox/webhook verification remain **NOT TESTED**.
 - Do not treat the staging service's `FORGR_ENV=production` label as evidence of production readiness; verify environment values and secrets before any production deployment.
+
+## Follow-up verification - 2026-12-23
+
+**CI run 18 for `c8510c4`: PASS.**
+
+- Backend lint/compile, security audit, fresh SQLite migration and backend tests: **PASS**.
+- Frontend lint, tests, production build and npm audit: **PASS**.
+- Kubernetes validation and Docker Compose configuration validation: **PASS**.
+- Backend and frontend Docker image builds: **PASS**.
+- The backend image build-context issue was fixed in `a0d9a36`; frontend Alpine user creation was made noninteractive in `c8510c4`.
+
+**Staging: BLOCKED.** The Vercel frontend returned HTTP 200, but repeated requests to the Render `/health` endpoint returned HTTP 503 or timed out. The psycopg dependency fix is included in `04eacf2`; however, the latest Render deployment's startup outcome and database connectivity have not been verified. The Render logs available during this session showed the earlier missing-psycopg failure, not the latest attempt.
+
+PostgreSQL migration execution and real Razorpay sandbox/webhook verification remain **NOT TESTED**. Production readiness is **NOT CLAIMED**.

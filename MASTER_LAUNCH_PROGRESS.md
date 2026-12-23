@@ -219,7 +219,9 @@ The public Vercel frontend responds with HTTP 200, but the Render backend health
 - The configured trusted-host value was `api.example.com`, not the live `forgr-backend-piho.onrender.com` hostname.
 - The configured CORS origin was a placeholder rather than `https://forgrmvpfrontend.vercel.app`.
 
-These settings are corrected in `render.yaml`: start in `backend/`, use the live backend host, and allow the deployed frontend origin. The exact Alembic command was checked from the `backend/` working directory; migration head `007_audit_tenant_scope` resolves, and a disposable SQLite upgrade completed. The fix is pending deployment/Render health confirmation.
+These settings are corrected in `render.yaml`: start in `backend/`, use the live backend host, and allow the deployed frontend origin. The exact Alembic command was checked from the `backend/` working directory; migration head `007_audit_tenant_scope` resolves, and a disposable SQLite upgrade completed. A local FastAPI smoke test with the deployed Host and Origin returned HTTP 200 and the expected `Access-Control-Allow-Origin`.
+
+The fix is pushed in `eff1dd66a98a26fb1a2722d44b26102581b35716`; CI run 20 passed, including SQLite migration/tests and both Docker builds. **External deployment remains unverified:** the public Render `/health` and `/` routes still return HTTP 503 after the push. The latest Render startup logs are needed to distinguish a failed redeploy from a remaining platform/database configuration issue.
 
 ### Demo account credentials
 

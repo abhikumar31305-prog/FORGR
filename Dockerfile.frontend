@@ -34,7 +34,7 @@ COPY frontend/default.conf /etc/nginx/conf.d/default.conf
 
 # Create nginx user
 RUN addgroup -g 1000 nginx_user && \
-    adduser -u 1000 -G nginx_user -s /sbin/nologin nginx_user
+    adduser -D -u 1000 -G nginx_user -s /sbin/nologin nginx_user
 
 # Copy built application from builder
 COPY --from=builder --chown=1000:1000 /build/dist /usr/share/nginx/html

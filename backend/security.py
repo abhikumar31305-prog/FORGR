@@ -3,9 +3,10 @@ import os
 from pathlib import Path
 
 import bcrypt
+import jwt
 from dotenv import load_dotenv
 from fastapi import HTTPException, status
-from jose import JWTError, jwt
+from jwt.exceptions import InvalidTokenError
 from uuid import uuid4
 
 
@@ -82,7 +83,7 @@ def create_refresh_token(payload: dict) -> str:
 def decode_token(token: str, expected_type: str = "access") -> dict:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError as exc:
+    except InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.") from exc
 
     if payload.get("type") != expected_type:

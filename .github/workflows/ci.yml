@@ -130,7 +130,13 @@ jobs:
     needs: [backend-test, frontend-build]
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose config --quiet
+      - name: Validate Docker Compose config
+        run: docker compose config --quiet
+        env:
+          DB_PASSWORD: ci-config-placeholder
+          REDIS_PASSWORD: ci-config-placeholder
+          FORGR_SECRET_KEY: ci-config-placeholder-not-a-secret
+          FORGR_SEED_PASSWORD: ci-config-placeholder
       - run: docker build -f Dockerfile.backend -t forgr-backend:ci .
       - run: docker build -f Dockerfile.frontend -t forgr-frontend:ci .
 

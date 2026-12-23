@@ -3,7 +3,8 @@ uvicorn[standard]
 sqlalchemy
 alembic
 psycopg2-binary
-python-jose[cryptography]
+psycopg[binary]
+PyJWT[crypto]
 bcrypt
 python-dotenv
 python-multipart

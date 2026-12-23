@@ -54,7 +54,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         auth_header = request.headers.get("authorization", "")
         if auth_header.startswith("Bearer "):
             try:
-                from jose import jwt
+                import jwt
                 from security import SECRET_KEY, ALGORITHM
                 token = auth_header.removeprefix("Bearer ").strip()
                 payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"verify_exp": False})

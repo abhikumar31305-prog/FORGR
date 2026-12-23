@@ -210,3 +210,17 @@ The backend Dockerfile referenced `alembic/` and `alembic.ini` at the repository
 **Staging: BLOCKED.** The Vercel frontend returned HTTP 200, but repeated requests to the Render `/health` endpoint returned HTTP 503 or timed out. The psycopg dependency fix is included in `04eacf2`; however, the latest Render deployment's startup outcome and database connectivity have not been verified. The Render logs available during this session showed the earlier missing-psycopg failure, not the latest attempt.
 
 PostgreSQL migration execution and real Razorpay sandbox/webhook verification remain **NOT TESTED**. Production readiness is **NOT CLAIMED**.
+
+## Backend staging access diagnosis - 2026-12-23
+
+The public Vercel frontend responds with HTTP 200, but the Render backend health endpoint continues to return HTTP 503. Inspection of the actual Render manifest found configuration that prevents startup/health checks:
+
+- Render started Alembic from the repository root, while `alembic.ini` and the migration scripts are under `backend/`.
+- The configured trusted-host value was `api.example.com`, not the live `forgr-backend-piho.onrender.com` hostname.
+- The configured CORS origin was a placeholder rather than `https://forgrmvpfrontend.vercel.app`.
+
+These settings are corrected in `render.yaml`: start in `backend/`, use the live backend host, and allow the deployed frontend origin. The exact Alembic command was checked from the `backend/` working directory; migration head `007_audit_tenant_scope` resolves, and a disposable SQLite upgrade completed. The fix is pending deployment/Render health confirmation.
+
+### Demo account credentials
+
+No shared demo password is documented or exposed. Production/staging seed passwords are generated as deployment secrets; a known static demo password must not be added to the public deployment. Once the backend is healthy, a staging demo credential should be provisioned through a private, authorized secret/reset workflow, not committed to code or made a production default.

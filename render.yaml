@@ -5,7 +5,7 @@ services:
     region: oregon
     plan: free
     buildCommand: pip install -r backend/requirements.txt
-    startCommand: python -m alembic upgrade head && python -m uvicorn main:app --host 0.0.0.0 --port $PORT
+    startCommand: cd backend && python -m alembic upgrade head && python -m uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     autoDeploy: true
     envVars:
@@ -26,9 +26,9 @@ services:
           name: forgr-db
           property: connectionString
       - key: FORGR_CORS_ORIGINS
-        value: "https://app.example.com"
+        value: "https://forgrmvpfrontend.vercel.app"
       - key: FORGR_ALLOWED_HOSTS
-        value: "api.example.com"
+        value: "forgr-backend-piho.onrender.com"
 
 databases:
   - name: forgr-db

@@ -162,3 +162,37 @@
 - npm audit: 0 vulnerabilities.
 - Local frontend: http://127.0.0.1:5173
 - Local backend: http://127.0.0.1:8000
+
+## Latest commit and staging deployment status - 2026-12-23
+
+**Release status: BLOCKED - backend staging health is not confirmed.**
+
+### Commits pushed to `main`
+
+- `db6578840ee06229e6708df4db8f8d477afd27b4` - tenant security and SaaS interface.
+- `04eacf22267e83151ebe81df49f85690aef8d99a` - PostgreSQL driver and CI validation fixes.
+
+### CI for `04eacf2`
+
+GitHub Actions run 16 completed with **FAILURE**:
+
+- Backend lint/compile, backend security audit, backend tests and fresh SQLite migration: **PASS**.
+- Frontend lint, tests, production build and high-severity npm audit: **PASS**.
+- Kubernetes manifest validation: **PASS**.
+- Docker Compose configuration validation: **PASS**.
+- Docker image build: **FAIL** at the backend image build; frontend image build was skipped.
+
+The backend Dockerfile referenced `alembic/` and `alembic.ini` at the repository root. The actual files are under `backend/`, and `COPY backend/ .` already places them in the image. This path defect is corrected in the current worktree; the Docker daemon is unavailable locally, so the rebuilt image still requires CI verification.
+
+### Staging endpoints
+
+- Vercel frontend `https://forgrmvpfrontend.vercel.app/`: **HTTP 200**; the deployed HTML was retrieved.
+- Render backend health `https://forgr-backend-piho.onrender.com/health`: **HTTP 503 / timed out**; successful backend startup is **NOT VERIFIED**.
+- The Render logs inspected still showed the earlier missing-`psycopg` startup failure. `psycopg[binary]` has since been added, but the latest Render deployment outcome and PostgreSQL connectivity remain unverified.
+
+### Remaining blockers
+
+- Re-run CI after the Dockerfile correction; local Docker image builds are unavailable because the Docker Desktop daemon is not running.
+- Confirm Render's latest deployment logs and obtain a successful `/health` response before considering staging operational.
+- PostgreSQL migrations and real Razorpay sandbox/webhook verification remain **NOT TESTED**.
+- Do not treat the staging service's `FORGR_ENV=production` label as evidence of production readiness; verify environment values and secrets before any production deployment.

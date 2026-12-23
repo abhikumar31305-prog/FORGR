@@ -16,7 +16,7 @@ import type { RiskRecord } from '../../types/domain'
 
 export function RiskAlertsPage() {
   const { session } = useAuth()
-  const [selectedStudentId, setSelectedStudentId] = useState(session?.studentId || '1001')
+  const [selectedStudentId, setSelectedStudentId] = useState(session?.studentId || '')
   const [risk, setRisk] = useState<RiskRecord | null>(null)
   const [mlDetails, setMlDetails] = useState<MlRiskDetails | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -50,6 +50,11 @@ export function RiskAlertsPage() {
     async function load() {
       setIsLoading(true)
       setError('')
+      if (!selectedStudentId) {
+        setError('A linked student profile is required.')
+        setIsLoading(false)
+        return
+      }
 
       try {
         const [data, mlPred] = await Promise.allSettled([

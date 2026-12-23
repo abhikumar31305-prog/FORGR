@@ -80,6 +80,7 @@ def register_model(
     log_audit_event(
         db=db,
         actor_email=current_user.email,
+        institution_id=current_user.institution_id,
         actor_role="admin",
         action_type="model_registration",
         resource_type="model_registry",
@@ -123,6 +124,7 @@ def activate_model(
     log_audit_event(
         db=db,
         actor_email=current_user.email,
+        institution_id=current_user.institution_id,
         actor_role="admin",
         action_type="model_promotion",
         resource_type="model_registry",

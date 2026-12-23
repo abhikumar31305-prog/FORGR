@@ -6,7 +6,8 @@ import crud
 import models
 import schemas
 from database import SessionLocal
-from security import create_access_token, create_refresh_token, decode_token
+from security import create_access_token, create_refresh_token, decode_token, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS
+from datetime import datetime, timedelta, timezone
 
 # Swagger / Bearer scheme
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -48,9 +49,14 @@ def build_user_response(db: Session, user: models.User) -> schemas.AuthUserRespo
         student_id = student.student_id if student is not None else None
     elif _role_value(user.role) == "student":
         # Fallback: match by email or link to first active student record
-        student = db.query(models.Student).filter(models.Student.email == user.email).first()
+        student = db.query(models.Student).filter(
+            models.Student.email == user.email,
+            models.Student.institution_id == user.institution_id,
+        ).first()
         if not student:
-            student = db.query(models.Student).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == user.institution_id
+            ).first()
         if student:
             student_id = student.student_id
             user.linked_profile_id = student.id
@@ -78,16 +84,32 @@ def issue_token_response(db: Session, user: models.User) -> schemas.LoginRespons
         "user_id": user.id,
         "linked_profile_id": user.linked_profile_id,
     }
+    access_token = create_access_token(payload)
+    refresh_token = create_refresh_token(payload)
+    crud.store_jwt_session(
+        db,
+        user,
+        access_token,
+        "access",
+        datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    crud.store_jwt_session(
+        db,
+        user,
+        refresh_token,
+        "refresh",
+        datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+    )
     return schemas.LoginResponse(
-        access_token=create_access_token(payload),
-        refresh_token=create_refresh_token(payload),
+        access_token=access_token,
+        refresh_token=refresh_token,
         token_type="bearer",
         user=build_user_response(db, user),
     )
 
 
-def register_user(db: Session, payload: schemas.RegisterRequest) -> schemas.LoginResponse:
-    user = crud.create_user(db, payload)
+def register_user(db: Session, payload: schemas.RegisterRequest, institution_id: int = 1) -> schemas.LoginResponse:
+    user = crud.create_user(db, payload, institution_id=institution_id)
     return issue_token_response(db, user)
 
 
@@ -102,7 +124,12 @@ def refresh_user_tokens(db: Session, refresh_token: str) -> schemas.LoginRespons
     user = crud.get_user_by_id(db, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found.")
-
+    try:
+        token = crud.consume_auth_token(db, refresh_token, "refresh")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token is invalid or has expired.") from exc
+    if token.id != user.id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token does not belong to this user.")
     return issue_token_response(db, user)
 
 
@@ -129,6 +156,17 @@ def get_current_user(
     user = crud.get_user_by_id(db, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found.")
+    if not crud.is_jwt_session_active(db, user.id, token, "access"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Access token has been revoked or expired.")
+    if _role_value(user.role) != "super_admin":
+        institution = db.query(models.Institution).filter(
+            models.Institution.id == user.institution_id
+        ).first()
+        if institution is None or not institution.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Institution membership is inactive or invalid.",
+            )
 
     return user
 
@@ -145,6 +183,10 @@ def require_role(*roles: str):
     return dependency
 
 
+def require_super_admin():
+    return require_role("super_admin")
+
+
 def check_student_access(current_user: models.User, target_student_id: str, db: Session) -> None:
     """
     Enforces Horizontal Privilege Escalation (IDOR) prevention.
@@ -153,7 +195,20 @@ def check_student_access(current_user: models.User, target_student_id: str, db: 
     - Parents can ONLY access their linked ward.
     """
     role = _role_value(current_user.role)
-    if role in ("admin", "faculty", "placement_cell"):
+    target = db.query(models.Student).filter(models.Student.student_id == target_student_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
+    scoped_target = db.query(models.Student).filter(
+        models.Student.student_id == target_student_id,
+        models.Student.institution_id == current_user.institution_id,
+    ).first()
+    if role != "super_admin":
+        if scoped_target is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Student belongs to a different institution.",
+            )
+    if role in ("super_admin", "admin", "faculty", "placement_cell"):
         return
 
     if role == "student":

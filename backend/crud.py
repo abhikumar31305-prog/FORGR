@@ -59,19 +59,19 @@ DEFAULT_PROFILE_TEMPLATE = {
 
 # ── Student helpers ──────────────────────────────────────────────────
 
-def get_student_by_identifier(db: Session, identifier: str):
+def get_student_by_identifier(db: Session, identifier: str, institution_id: int | None = None):
     normalized = identifier.strip().lower()
-    return (
-        db.query(models.Student)
-        .filter(
-            (models.Student.email.ilike(normalized))
-            | (models.Student.student_id.ilike(identifier.strip()))
-        )
-        .first()
+    query = db.query(models.Student).filter(
+        (models.Student.email.ilike(normalized))
+        | (models.Student.student_id.ilike(identifier.strip()))
     )
+    if institution_id is not None:
+        query = query.filter(models.Student.institution_id == institution_id)
+    return query.first()
 
-def create_student(db: Session, student: schemas.StudentCreate):
-    db_student = models.Student(**student.model_dump())
+def create_student(db: Session, student: schemas.StudentCreate, institution_id: int = 1):
+    data = student.model_dump()
+    db_student = models.Student(**data, institution_id=institution_id)
     db.add(db_student)
     db.commit()
     db.refresh(db_student)
@@ -79,6 +79,7 @@ def create_student(db: Session, student: schemas.StudentCreate):
 def create_admin_student(
     db: Session,
     payload: schemas.AdminStudentCreate,
+    institution_id: int = 1,
 ):
     email = payload.email.strip().lower()
 
@@ -94,7 +95,10 @@ def create_admin_student(
 
     existing_student = (
         db.query(models.Student)
-        .filter(models.Student.email.ilike(email))
+        .filter(
+            models.Student.email.ilike(email),
+            models.Student.institution_id == institution_id,
+        )
         .first()
     )
 
@@ -165,6 +169,7 @@ def create_admin_student(
             email=email,
             department=payload.department.strip(),
             year=payload.year,
+            institution_id=institution_id,
         )
 
         db.add(db_student)
@@ -179,6 +184,7 @@ def create_admin_student(
             ),
             role=models.UserRole.STUDENT,
             linked_profile_id=db_student.id,
+            institution_id=institution_id,
         )
 
         db.add(db_user)
@@ -193,8 +199,8 @@ def create_admin_student(
         db.rollback()
         raise
 
-def get_students(db: Session, branch: str | None = None, year: int | None = None, risk: str | None = None, offset: int = 0, limit: int = 50):
-    query = db.query(models.Student)
+def get_students(db: Session, branch: str | None = None, year: int | None = None, risk: str | None = None, offset: int = 0, limit: int = 50, institution_id: int = 1):
+    query = db.query(models.Student).filter(models.Student.institution_id == institution_id)
 
     if branch:
         query = query.filter(models.Student.department == branch)
@@ -224,8 +230,8 @@ def get_user_by_id(db: Session, user_id: int):
     return db.query(models.User).filter(models.User.id == user_id).first()
 
 
-def create_user(db: Session, payload: schemas.RegisterRequest) -> models.User:
-    if payload.role in ("admin", "student"):
+def create_user(db: Session, payload: schemas.RegisterRequest, institution_id: int = 1) -> models.User:
+    if payload.role in ("admin", "student", "super_admin"):
         raise ValueError("This role cannot be selected during account registration.")
     if get_user_by_email(db, payload.email) is not None:
         raise ValueError("A user with that email already exists.")
@@ -235,6 +241,7 @@ def create_user(db: Session, payload: schemas.RegisterRequest) -> models.User:
         password_hash=hash_password(payload.password),
         role=payload.role,
         linked_profile_id=payload.linked_profile_id,
+        institution_id=institution_id,
     )
     db.add(user)
     db.commit()
@@ -257,16 +264,7 @@ def authenticate_user(db: Session, payload: schemas.LoginRequest) -> models.User
         if student is not None:
             user = get_user_by_email(db, student.email)
             if user is None:
-                user = models.User(
-                    email=student.email.strip().lower(),
-                    password_hash=hash_password(payload.password),
-                    role=models.UserRole.STUDENT,
-                    linked_profile_id=student.id,
-                )
-                db.add(user)
-                db.commit()
-                db.refresh(user)
-                return user
+                raise LookupError("No authorized account exists for this student profile.")
 
         # 2. Check if parent login matches parent format (e.g. parent1001@forgr.app or parent1001)
         if input_str.lower().startswith("parent"):
@@ -279,16 +277,7 @@ def authenticate_user(db: Session, payload: schemas.LoginRequest) -> models.User
                     user_email = f"parent_{student.student_id}@forgr.app"
                     user = get_user_by_email(db, user_email)
                     if user is None:
-                        user = models.User(
-                            email=user_email,
-                            password_hash=hash_password(payload.password),
-                            role=models.UserRole.PARENT,
-                            linked_profile_id=student.id,
-                        )
-                        db.add(user)
-                        db.commit()
-                        db.refresh(user)
-                        return user
+                        raise LookupError("No authorized account exists for this parent profile.")
 
     if user is None:
         raise LookupError(f"No account or student profile found matching '{input_str}'.")
@@ -317,6 +306,37 @@ def create_auth_token(db: Session, user: models.User, purpose: str, hours: int =
     ))
     db.commit()
     return raw_token
+
+
+def store_jwt_session(db: Session, user: models.User, raw_token: str, purpose: str, expires_at: datetime) -> None:
+    db.add(models.AuthToken(
+        user_id=user.id,
+        token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+        purpose=purpose,
+        expires_at=expires_at,
+    ))
+    db.commit()
+
+
+def is_jwt_session_active(db: Session, user_id: int, raw_token: str, purpose: str) -> bool:
+    token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+    return db.query(models.AuthToken).filter(
+        models.AuthToken.user_id == user_id,
+        models.AuthToken.token_hash == token_hash,
+        models.AuthToken.purpose == purpose,
+        models.AuthToken.used_at.is_(None),
+        models.AuthToken.expires_at > datetime.now(timezone.utc),
+    ).first() is not None
+
+
+def revoke_user_jwt_sessions(db: Session, user_id: int) -> None:
+    now = datetime.now(timezone.utc)
+    db.query(models.AuthToken).filter(
+        models.AuthToken.user_id == user_id,
+        models.AuthToken.purpose.in_(("access", "refresh")),
+        models.AuthToken.used_at.is_(None),
+    ).update({models.AuthToken.used_at: now}, synchronize_session=False)
+    db.commit()
 
 
 def consume_auth_token(db: Session, raw_token: str, purpose: str) -> models.User:
@@ -372,6 +392,7 @@ def record_edit_action(
     student_id: str | None,
     user_email: str,
     action: str,
+    institution_id: int = 1,
     field_changed: str | None = None,
     old_value: str | None = None,
     new_value: str | None = None,
@@ -379,6 +400,7 @@ def record_edit_action(
     """Log a data-mutation event for audit trail (SRS FR-RB-4)."""
     db.add(
         models.EditAuditLog(
+            institution_id=institution_id,
             table_name=table_name,
             student_id=student_id,
             user_email=user_email,
@@ -395,9 +417,20 @@ def seed_default_auth_users(db: Session) -> None:
         return
 
     first_student = db.query(models.Student).order_by(models.Student.id).first()
-    seed_password = os.getenv("FORGR_SEED_PASSWORD", "demo123")
+    seed_password = os.getenv("FORGR_SEED_PASSWORD")
+    env = os.getenv("FORGR_ENV", "development").lower()
+    if not seed_password:
+        if env == "production":
+            raise RuntimeError("FORGR_SEED_PASSWORD must be configured in production.")
+        seed_password = "forgr-test-password"
 
     seed_rows = [
+        {
+            "email": "superadmin@forgr.app",
+            "password": seed_password,
+            "role": "super_admin",
+            "linked_profile_id": None,
+        },
         {
             "email": "admin@forgr.app",
             "password": seed_password,
@@ -448,6 +481,7 @@ def seed_default_auth_users(db: Session) -> None:
                     password_hash=hash_password(row["password"]),
                     role=row["role"],
                     linked_profile_id=row["linked_profile_id"],
+                    institution_id=first_student.institution_id if first_student is not None else 1,
                 )
             )
 
@@ -456,24 +490,36 @@ def seed_default_auth_users(db: Session) -> None:
 
 # ── ML Trigger Helper ─────────────────────────────────────────────
 
-def trigger_ml_risk_evaluation(db: Session, student_id: str):
+def trigger_ml_risk_evaluation(db: Session, student_id: str, institution_id: int = 1):
     """
     Executes real-time ML inference for risk prediction and updates the DB.
     """
     latest_att = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester.desc())
         .first()
     )
     latest_acad = (
         db.query(models.Academic)
-        .filter(models.Academic.student_id == student_id)
+        .filter(
+            models.Academic.student_id == student_id,
+            models.Academic.institution_id == institution_id,
+        )
         .order_by(models.Academic.semester.desc())
         .first()
     )
-    skill_row = db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
-    portfolio_row = db.query(models.Portfolio).filter(models.Portfolio.student_id == student_id).first()
+    skill_row = db.query(models.Skill).filter(
+        models.Skill.student_id == student_id,
+        models.Skill.institution_id == institution_id,
+    ).first()
+    portfolio_row = db.query(models.Portfolio).filter(
+        models.Portfolio.student_id == student_id,
+        models.Portfolio.institution_id == institution_id,
+    ).first()
 
     att_pct = latest_att.attendance_percentage if latest_att else 80.0
     cgpa = latest_acad.cgpa if latest_acad else 7.0
@@ -504,9 +550,13 @@ def trigger_ml_risk_evaluation(db: Session, student_id: str):
     elif att_pct < 70 and backlogs >= 2:
         dropout_risk_val = "Medium"
 
-    risk_row = db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == student_id).first()
+    risk_row = db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.student_id == student_id,
+        models.RiskPrediction.institution_id == institution_id,
+    ).first()
     if not risk_row:
         risk_row = models.RiskPrediction(
+            institution_id=institution_id,
             student_id=student_id,
             overall_risk=risk_level,
             backlog_risk=backlog_risk_val,
@@ -525,34 +575,52 @@ def trigger_ml_risk_evaluation(db: Session, student_id: str):
         risk_row.ai_suggestion = ai_suggestion
 
 
-def sync_student_ml_evaluations(db: Session, student_id: str) -> None:
+def sync_student_ml_evaluations(db: Session, student_id: str, institution_id: int = 1) -> None:
     """
     Unified ML pipeline synchronization for a student:
     1. Re-evaluates ML Risk Prediction (Backlog risk, Attendance risk, Placement risk, Dropout risk, Interventions).
     2. Re-evaluates Employability & Placement Readiness (Employability Score, Placement Probability, Package LPA).
     3. Re-synchronizes StudentProfile dynamic JSON.
     """
-    trigger_ml_risk_evaluation(db, student_id)
+    trigger_ml_risk_evaluation(db, student_id, institution_id)
 
-    student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+    student = db.query(models.Student).filter(
+        models.Student.student_id == student_id,
+        models.Student.institution_id == institution_id,
+    ).first()
     if not student:
         return
 
     latest_att = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester.desc())
         .first()
     )
     latest_acad = (
         db.query(models.Academic)
-        .filter(models.Academic.student_id == student_id)
+        .filter(
+            models.Academic.student_id == student_id,
+            models.Academic.institution_id == institution_id,
+        )
         .order_by(models.Academic.semester.desc())
         .first()
     )
-    skill_row = db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
-    portfolio_row = db.query(models.Portfolio).filter(models.Portfolio.student_id == student_id).first()
-    placement_row = db.query(models.Placement).filter(models.Placement.student_id == student_id).first()
+    skill_row = db.query(models.Skill).filter(
+        models.Skill.student_id == student_id,
+        models.Skill.institution_id == institution_id,
+    ).first()
+    portfolio_row = db.query(models.Portfolio).filter(
+        models.Portfolio.student_id == student_id,
+        models.Portfolio.institution_id == institution_id,
+    ).first()
+    placement_row = db.query(models.Placement).filter(
+        models.Placement.student_id == student_id,
+        models.Placement.institution_id == institution_id,
+    ).first()
 
     aptitude = placement_row.aptitude_score if placement_row else (skill_row.coding_score // 3 if skill_row and skill_row.coding_score else 70)
     resume = placement_row.resume_score if placement_row else 70
@@ -591,6 +659,7 @@ def sync_student_ml_evaluations(db: Session, student_id: str) -> None:
 
     if not placement_row:
         placement_row = models.Placement(
+            institution_id=institution_id,
             student_id=student_id,
             aptitude_score=aptitude,
             resume_score=resume,
@@ -607,18 +676,25 @@ def sync_student_ml_evaluations(db: Session, student_id: str) -> None:
         placement_row.placement_probability = plc_prob
         placement_row.package_lpa = pkg_lpa
 
-    prof_row = db.query(models.StudentProfile).filter(models.StudentProfile.student_id == student_id).first()
-    new_profile = _default_profile(db, student)
+    prof_row = db.query(models.StudentProfile).filter(
+        models.StudentProfile.student_id == student_id,
+        models.StudentProfile.institution_id == institution_id,
+    ).first()
+    new_profile = _default_profile(db, student, institution_id)
     new_profile["placement_probability"] = plc_prob
     if prof_row:
         prof_row.profile_json = _profile_dict_to_row_data(new_profile)
     else:
-        db.add(models.StudentProfile(student_id=student_id, profile_json=_profile_dict_to_row_data(new_profile)))
+        db.add(models.StudentProfile(
+            institution_id=institution_id,
+            student_id=student_id,
+            profile_json=_profile_dict_to_row_data(new_profile),
+        ))
 
 
 # ── Dynamic Student Profile Builder & Synchronizer ──────────────────
 
-def _default_profile(db: Session, student: models.Student) -> dict:
+def _default_profile(db: Session, student: models.Student, institution_id: int = 1) -> dict:
     profile = copy.deepcopy(DEFAULT_PROFILE_TEMPLATE)
     sid = str(student.student_id)
 
@@ -630,7 +706,10 @@ def _default_profile(db: Session, student: models.Student) -> dict:
 
     latest_att = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == sid)
+        .filter(
+            models.Attendance.student_id == sid,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester.desc())
         .first()
     )
@@ -639,7 +718,10 @@ def _default_profile(db: Session, student: models.Student) -> dict:
 
     latest_acad = (
         db.query(models.Academic)
-        .filter(models.Academic.student_id == sid)
+        .filter(
+            models.Academic.student_id == sid,
+            models.Academic.institution_id == institution_id,
+        )
         .order_by(models.Academic.semester.desc())
         .first()
     )
@@ -647,7 +729,10 @@ def _default_profile(db: Session, student: models.Student) -> dict:
         profile["cgpa"] = latest_acad.cgpa
         profile["backlogs"] = latest_acad.backlogs
 
-    skill_row = db.query(models.Skill).filter(models.Skill.student_id == sid).first()
+    skill_row = db.query(models.Skill).filter(
+        models.Skill.student_id == sid,
+        models.Skill.institution_id == institution_id,
+    ).first()
     if skill_row:
         profile["skills"] = [
             {"name": "Python", "score": skill_row.python},
@@ -658,11 +743,17 @@ def _default_profile(db: Session, student: models.Student) -> dict:
             {"name": "Communication", "score": skill_row.communication},
         ]
 
-    placement_row = db.query(models.Placement).filter(models.Placement.student_id == sid).first()
+    placement_row = db.query(models.Placement).filter(
+        models.Placement.student_id == sid,
+        models.Placement.institution_id == institution_id,
+    ).first()
     if placement_row:
         profile["placement_probability"] = placement_row.placement_probability
 
-    risk_row = db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == sid).first()
+    risk_row = db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.student_id == sid,
+        models.RiskPrediction.institution_id == institution_id,
+    ).first()
     if risk_row:
         profile["overall_risk"] = risk_row.overall_risk
         if risk_row.ai_suggestion:
@@ -679,20 +770,30 @@ def _profile_dict_to_row_data(profile: dict) -> str:
     return json.dumps(profile, ensure_ascii=False)
 
 
-def _get_student_or_raise(db: Session, student_id: str) -> models.Student:
-    student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+def _get_student_or_raise(db: Session, student_id: str, institution_id: int = 1) -> models.Student:
+    student = db.query(models.Student).filter(
+        models.Student.student_id == student_id,
+        models.Student.institution_id == institution_id,
+    ).first()
     if student is None:
         raise LookupError("Student record not found.")
     return student
 
 
-def get_or_create_student_profile(db: Session, student_id: str) -> dict:
-    student = _get_student_or_raise(db, student_id)
-    row = db.query(models.StudentProfile).filter(models.StudentProfile.student_id == student_id).first()
+def get_or_create_student_profile(db: Session, student_id: str, institution_id: int = 1) -> dict:
+    student = _get_student_or_raise(db, student_id, institution_id)
+    row = db.query(models.StudentProfile).filter(
+        models.StudentProfile.student_id == student_id,
+        models.StudentProfile.institution_id == institution_id,
+    ).first()
 
     if row is None:
-        profile = _default_profile(db, student)
-        row = models.StudentProfile(student_id=student_id, profile_json=_profile_dict_to_row_data(profile))
+        profile = _default_profile(db, student, institution_id)
+        row = models.StudentProfile(
+            institution_id=institution_id,
+            student_id=student_id,
+            profile_json=_profile_dict_to_row_data(profile),
+        )
         db.add(row)
         db.commit()
         db.refresh(row)
@@ -711,9 +812,9 @@ def get_or_create_student_profile(db: Session, student_id: str) -> dict:
     return profile
 
 
-def update_student_profile(db: Session, student_id: str, payload: schemas.StudentProfileUpdate) -> dict:
-    student = _get_student_or_raise(db, student_id)
-    current = get_or_create_student_profile(db, student_id)
+def update_student_profile(db: Session, student_id: str, payload: schemas.StudentProfileUpdate, institution_id: int = 1) -> dict:
+    student = _get_student_or_raise(db, student_id, institution_id)
+    current = get_or_create_student_profile(db, student_id, institution_id)
     update_data = payload.model_dump(exclude_unset=True)
     current.update(update_data)
     current.update(
@@ -729,7 +830,10 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
     if payload.attendance_percent is not None:
         latest_att = (
             db.query(models.Attendance)
-            .filter(models.Attendance.student_id == student_id)
+            .filter(
+                models.Attendance.student_id == student_id,
+                models.Attendance.institution_id == institution_id,
+            )
             .order_by(models.Attendance.semester.desc())
             .first()
         )
@@ -738,6 +842,7 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
             latest_att.low_attendance = (payload.attendance_percent < 75)
         else:
             db.add(models.Attendance(
+                institution_id=institution_id,
                 student_id=student_id,
                 semester=1,
                 attendance_percentage=float(payload.attendance_percent),
@@ -747,7 +852,10 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
     if payload.cgpa is not None or payload.backlogs is not None:
         latest_acad = (
             db.query(models.Academic)
-            .filter(models.Academic.student_id == student_id)
+            .filter(
+                models.Academic.student_id == student_id,
+                models.Academic.institution_id == institution_id,
+            )
             .order_by(models.Academic.semester.desc())
             .first()
         )
@@ -758,6 +866,7 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
                 latest_acad.backlogs = payload.backlogs
         else:
             db.add(models.Academic(
+                institution_id=institution_id,
                 student_id=student_id,
                 semester=1,
                 cgpa=payload.cgpa if payload.cgpa is not None else 7.0,
@@ -766,9 +875,12 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
             ))
 
     if payload.skills is not None:
-        skill_row = db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
+        skill_row = db.query(models.Skill).filter(
+            models.Skill.student_id == student_id,
+            models.Skill.institution_id == institution_id,
+        ).first()
         if not skill_row:
-            skill_row = models.Skill(student_id=student_id)
+            skill_row = models.Skill(institution_id=institution_id, student_id=student_id)
             db.add(skill_row)
 
         for sk in payload.skills:
@@ -787,11 +899,18 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
                 skill_row.communication = sk.score
 
     # Trigger ML risk prediction update
-    trigger_ml_risk_evaluation(db, student_id)
+    trigger_ml_risk_evaluation(db, student_id, institution_id)
 
-    row = db.query(models.StudentProfile).filter(models.StudentProfile.student_id == student_id).first()
+    row = db.query(models.StudentProfile).filter(
+        models.StudentProfile.student_id == student_id,
+        models.StudentProfile.institution_id == institution_id,
+    ).first()
     if row is None:
-        row = models.StudentProfile(student_id=student_id, profile_json=_profile_dict_to_row_data(current))
+        row = models.StudentProfile(
+            institution_id=institution_id,
+            student_id=student_id,
+            profile_json=_profile_dict_to_row_data(current),
+        )
         db.add(row)
     else:
         row.profile_json = _profile_dict_to_row_data(current)
@@ -801,9 +920,9 @@ def update_student_profile(db: Session, student_id: str, payload: schemas.Studen
     return current
 
 
-def build_profile_response(db: Session, student_id: str) -> schemas.StudentProfileResponse:
-    student = _get_student_or_raise(db, student_id)
-    profile = get_or_create_student_profile(db, student_id)
+def build_profile_response(db: Session, student_id: str, institution_id: int = 1) -> schemas.StudentProfileResponse:
+    student = _get_student_or_raise(db, student_id, institution_id)
+    profile = get_or_create_student_profile(db, student_id, institution_id)
     return schemas.StudentProfileResponse(
         student_id=student.student_id,
         student_name=student.name,
@@ -831,25 +950,32 @@ def build_profile_response(db: Session, student_id: str) -> schemas.StudentProfi
 
 # ── Granular dataset query & update functions ────────────────────────
 
-def get_student_academics(db: Session, student_id: str) -> list[models.Academic]:
-    _get_student_or_raise(db, student_id)
+def get_student_academics(db: Session, student_id: str, institution_id: int = 1) -> list[models.Academic]:
+    _get_student_or_raise(db, student_id, institution_id)
     return (
         db.query(models.Academic)
-        .filter(models.Academic.student_id == student_id)
+        .filter(
+            models.Academic.student_id == student_id,
+            models.Academic.institution_id == institution_id,
+        )
         .order_by(models.Academic.semester)
         .all()
     )
 
-def update_student_academics(db: Session, student_id: str, payload: schemas.AcademicUpdate) -> models.Academic:
-    _get_student_or_raise(db, student_id)
+def update_student_academics(db: Session, student_id: str, payload: schemas.AcademicUpdate, institution_id: int = 1) -> models.Academic:
+    _get_student_or_raise(db, student_id, institution_id)
     sem = payload.semester or 1
     row = (
         db.query(models.Academic)
-        .filter(models.Academic.student_id == student_id, models.Academic.semester == sem)
+        .filter(
+            models.Academic.student_id == student_id,
+            models.Academic.institution_id == institution_id,
+            models.Academic.semester == sem,
+        )
         .first()
     )
     if not row:
-        row = models.Academic(student_id=student_id, semester=sem, cgpa=7.0, sgpa=7.0, backlogs=0)
+        row = models.Academic(institution_id=institution_id, student_id=student_id, semester=sem, cgpa=7.0, sgpa=7.0, backlogs=0)
         db.add(row)
 
     update_dict = payload.model_dump(exclude_unset=True)
@@ -857,32 +983,39 @@ def update_student_academics(db: Session, student_id: str, payload: schemas.Acad
         if k != "semester" and v is not None:
             setattr(row, k, v)
 
-    trigger_ml_risk_evaluation(db, student_id)
+    trigger_ml_risk_evaluation(db, student_id, institution_id)
 
     db.commit()
     db.refresh(row)
     return row
 
 
-def get_student_attendance(db: Session, student_id: str) -> list[models.Attendance]:
-    _get_student_or_raise(db, student_id)
+def get_student_attendance(db: Session, student_id: str, institution_id: int = 1) -> list[models.Attendance]:
+    _get_student_or_raise(db, student_id, institution_id)
     return (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester)
         .all()
     )
 
-def update_student_attendance(db: Session, student_id: str, payload: schemas.AttendanceUpdate) -> models.Attendance:
-    _get_student_or_raise(db, student_id)
+def update_student_attendance(db: Session, student_id: str, payload: schemas.AttendanceUpdate, institution_id: int = 1) -> models.Attendance:
+    _get_student_or_raise(db, student_id, institution_id)
     sem = payload.semester or 1
     row = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id, models.Attendance.semester == sem)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+            models.Attendance.semester == sem,
+        )
         .first()
     )
     if not row:
-        row = models.Attendance(student_id=student_id, semester=sem, attendance_percentage=80.0)
+        row = models.Attendance(institution_id=institution_id, student_id=student_id, semester=sem, attendance_percentage=80.0)
         db.add(row)
 
     if payload.attendance_percentage is not None:
@@ -893,22 +1026,28 @@ def update_student_attendance(db: Session, student_id: str, payload: schemas.Att
     if payload.classes_conducted is not None:
         row.classes_conducted = payload.classes_conducted
 
-    trigger_ml_risk_evaluation(db, student_id)
+    trigger_ml_risk_evaluation(db, student_id, institution_id)
 
     db.commit()
     db.refresh(row)
     return row
 
 
-def get_student_skills(db: Session, student_id: str) -> models.Skill | None:
-    _get_student_or_raise(db, student_id)
-    return db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
+def get_student_skills(db: Session, student_id: str, institution_id: int = 1) -> models.Skill | None:
+    _get_student_or_raise(db, student_id, institution_id)
+    return db.query(models.Skill).filter(
+        models.Skill.student_id == student_id,
+        models.Skill.institution_id == institution_id,
+    ).first()
 
-def update_student_skills(db: Session, student_id: str, payload: schemas.SkillUpdate) -> models.Skill:
-    _get_student_or_raise(db, student_id)
-    row = db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
+def update_student_skills(db: Session, student_id: str, payload: schemas.SkillUpdate, institution_id: int = 1) -> models.Skill:
+    _get_student_or_raise(db, student_id, institution_id)
+    row = db.query(models.Skill).filter(
+        models.Skill.student_id == student_id,
+        models.Skill.institution_id == institution_id,
+    ).first()
     if not row:
-        row = models.Skill(student_id=student_id)
+        row = models.Skill(institution_id=institution_id, student_id=student_id)
         db.add(row)
 
     update_dict = payload.model_dump(exclude_unset=True)
@@ -916,22 +1055,28 @@ def update_student_skills(db: Session, student_id: str, payload: schemas.SkillUp
         if v is not None:
             setattr(row, k, v)
 
-    trigger_ml_risk_evaluation(db, student_id)
+    trigger_ml_risk_evaluation(db, student_id, institution_id)
 
     db.commit()
     db.refresh(row)
     return row
 
 
-def get_student_placement(db: Session, student_id: str) -> models.Placement | None:
-    _get_student_or_raise(db, student_id)
-    return db.query(models.Placement).filter(models.Placement.student_id == student_id).first()
+def get_student_placement(db: Session, student_id: str, institution_id: int = 1) -> models.Placement | None:
+    _get_student_or_raise(db, student_id, institution_id)
+    return db.query(models.Placement).filter(
+        models.Placement.student_id == student_id,
+        models.Placement.institution_id == institution_id,
+    ).first()
 
-def update_student_placement(db: Session, student_id: str, payload: schemas.PlacementUpdate) -> models.Placement:
-    _get_student_or_raise(db, student_id)
-    row = db.query(models.Placement).filter(models.Placement.student_id == student_id).first()
+def update_student_placement(db: Session, student_id: str, payload: schemas.PlacementUpdate, institution_id: int = 1) -> models.Placement:
+    _get_student_or_raise(db, student_id, institution_id)
+    row = db.query(models.Placement).filter(
+        models.Placement.student_id == student_id,
+        models.Placement.institution_id == institution_id,
+    ).first()
     if not row:
-        row = models.Placement(student_id=student_id)
+        row = models.Placement(institution_id=institution_id, student_id=student_id)
         db.add(row)
 
     update_dict = payload.model_dump(exclude_unset=True)
@@ -956,15 +1101,21 @@ def update_student_placement(db: Session, student_id: str, payload: schemas.Plac
     return row
 
 
-def get_student_portfolio(db: Session, student_id: str) -> models.Portfolio | None:
-    _get_student_or_raise(db, student_id)
-    return db.query(models.Portfolio).filter(models.Portfolio.student_id == student_id).first()
+def get_student_portfolio(db: Session, student_id: str, institution_id: int = 1) -> models.Portfolio | None:
+    _get_student_or_raise(db, student_id, institution_id)
+    return db.query(models.Portfolio).filter(
+        models.Portfolio.student_id == student_id,
+        models.Portfolio.institution_id == institution_id,
+    ).first()
 
-def update_student_portfolio(db: Session, student_id: str, payload: schemas.PortfolioUpdate) -> models.Portfolio:
-    _get_student_or_raise(db, student_id)
-    row = db.query(models.Portfolio).filter(models.Portfolio.student_id == student_id).first()
+def update_student_portfolio(db: Session, student_id: str, payload: schemas.PortfolioUpdate, institution_id: int = 1) -> models.Portfolio:
+    _get_student_or_raise(db, student_id, institution_id)
+    row = db.query(models.Portfolio).filter(
+        models.Portfolio.student_id == student_id,
+        models.Portfolio.institution_id == institution_id,
+    ).first()
     if not row:
-        row = models.Portfolio(student_id=student_id)
+        row = models.Portfolio(institution_id=institution_id, student_id=student_id)
         db.add(row)
 
     update_dict = payload.model_dump(exclude_unset=True)
@@ -977,15 +1128,21 @@ def update_student_portfolio(db: Session, student_id: str, payload: schemas.Port
     return row
 
 
-def get_student_risk(db: Session, student_id: str) -> models.RiskPrediction | None:
-    _get_student_or_raise(db, student_id)
-    return db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == student_id).first()
+def get_student_risk(db: Session, student_id: str, institution_id: int = 1) -> models.RiskPrediction | None:
+    _get_student_or_raise(db, student_id, institution_id)
+    return db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.student_id == student_id,
+        models.RiskPrediction.institution_id == institution_id,
+    ).first()
 
-def update_student_risk(db: Session, student_id: str, payload: schemas.RiskPredictionUpdate) -> models.RiskPrediction:
-    _get_student_or_raise(db, student_id)
-    row = db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == student_id).first()
+def update_student_risk(db: Session, student_id: str, payload: schemas.RiskPredictionUpdate, institution_id: int = 1) -> models.RiskPrediction:
+    _get_student_or_raise(db, student_id, institution_id)
+    row = db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.student_id == student_id,
+        models.RiskPrediction.institution_id == institution_id,
+    ).first()
     if not row:
-        row = models.RiskPrediction(student_id=student_id)
+        row = models.RiskPrediction(institution_id=institution_id, student_id=student_id)
         db.add(row)
 
     update_dict = payload.model_dump(exclude_unset=True)
@@ -1000,17 +1157,20 @@ def update_student_risk(db: Session, student_id: str, payload: schemas.RiskPredi
 
 # ── Dashboard aggregate builders ─────────────────────────────────────
 
-def build_student_dashboard(db: Session, student_id: str) -> schemas.StudentDashboardResponse:
-    student = _get_student_or_raise(db, student_id)
-    academics = get_student_academics(db, student_id)
-    skill_row = get_student_skills(db, student_id)
-    placement_row = get_student_placement(db, student_id)
-    risk_row = get_student_risk(db, student_id)
-    portfolio_row = get_student_portfolio(db, student_id)
+def build_student_dashboard(db: Session, student_id: str, institution_id: int = 1) -> schemas.StudentDashboardResponse:
+    student = _get_student_or_raise(db, student_id, institution_id)
+    academics = get_student_academics(db, student_id, institution_id)
+    skill_row = get_student_skills(db, student_id, institution_id)
+    placement_row = get_student_placement(db, student_id, institution_id)
+    risk_row = get_student_risk(db, student_id, institution_id)
+    portfolio_row = get_student_portfolio(db, student_id, institution_id)
 
     latest_att = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester.desc())
         .first()
     )
@@ -1057,24 +1217,32 @@ def _build_latest_per_student(rows, student_ids, semester_attr="semester", value
     return latest
 
 
-def build_admin_dashboard(db: Session, branch: str | None = None, year: int | None = None) -> schemas.AdminDashboardResponse:
-    students = get_students(db, branch=branch, year=year)
+def build_admin_dashboard(db: Session, branch: str | None = None, year: int | None = None, institution_id: int = 1) -> schemas.AdminDashboardResponse:
+    students = get_students(db, branch=branch, year=year, institution_id=institution_id)
     student_ids = {str(s.student_id) for s in students}
 
-    risk_rows = db.query(models.RiskPrediction).all()
+    risk_rows = db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.institution_id == institution_id
+    ).all()
     risk_map = {r.student_id: r.overall_risk for r in risk_rows if r.student_id in student_ids}
 
     # Proper latest-semester attendance lookup (replaces fragile dict hack)
-    att_rows = db.query(models.Attendance).all()
+    att_rows = db.query(models.Attendance).filter(
+        models.Attendance.institution_id == institution_id
+    ).all()
     latest_att_map = _build_latest_per_student(
         att_rows, student_ids, value_attrs=["attendance_percentage"]
     )
 
-    placement_rows = db.query(models.Placement).all()
+    placement_rows = db.query(models.Placement).filter(
+        models.Placement.institution_id == institution_id
+    ).all()
     placement_map = {p.student_id: p for p in placement_rows if p.student_id in student_ids}
 
     # Proper latest-semester CGPA lookup (replaces incorrect max() logic)
-    academic_rows = db.query(models.Academic).all()
+    academic_rows = db.query(models.Academic).filter(
+        models.Academic.institution_id == institution_id
+    ).all()
     latest_acad_map = _build_latest_per_student(
         academic_rows, student_ids, value_attrs=["cgpa", "backlogs"]
     )
@@ -1147,16 +1315,19 @@ def build_admin_dashboard(db: Session, branch: str | None = None, year: int | No
     )
 
 
-def build_parent_dashboard(db: Session, student_id: str) -> schemas.ParentDashboardResponse:
-    student = _get_student_or_raise(db, student_id)
-    academics = get_student_academics(db, student_id)
-    skill_row = get_student_skills(db, student_id)
-    risk_row = get_student_risk(db, student_id)
-    portfolio_row = get_student_portfolio(db, student_id)
+def build_parent_dashboard(db: Session, student_id: str, institution_id: int = 1) -> schemas.ParentDashboardResponse:
+    student = _get_student_or_raise(db, student_id, institution_id)
+    academics = get_student_academics(db, student_id, institution_id)
+    skill_row = get_student_skills(db, student_id, institution_id)
+    risk_row = get_student_risk(db, student_id, institution_id)
+    portfolio_row = get_student_portfolio(db, student_id, institution_id)
 
     latest_att = (
         db.query(models.Attendance)
-        .filter(models.Attendance.student_id == student_id)
+        .filter(
+            models.Attendance.student_id == student_id,
+            models.Attendance.institution_id == institution_id,
+        )
         .order_by(models.Attendance.semester.desc())
         .first()
     )
@@ -1206,14 +1377,22 @@ def build_parent_dashboard(db: Session, student_id: str) -> schemas.ParentDashbo
     )
 
 
-def build_faculty_dashboard(db: Session, branch: str | None = None, year: int | None = None) -> schemas.FacultyDashboardResponse:
-    students = get_students(db, branch=branch, year=year)
+def build_faculty_dashboard(db: Session, branch: str | None = None, year: int | None = None, institution_id: int = 1) -> schemas.FacultyDashboardResponse:
+    students = get_students(db, branch=branch, year=year, institution_id=institution_id)
     student_ids = {str(s.student_id) for s in students}
 
-    risk_map = {r.student_id: r.overall_risk for r in db.query(models.RiskPrediction).all() if r.student_id in student_ids}
+    risk_map = {
+        r.student_id: r.overall_risk
+        for r in db.query(models.RiskPrediction).filter(
+            models.RiskPrediction.institution_id == institution_id
+        ).all()
+        if r.student_id in student_ids
+    }
 
     # Proper latest-semester lookup for CGPA and backlogs
-    academic_rows = db.query(models.Academic).all()
+    academic_rows = db.query(models.Academic).filter(
+        models.Academic.institution_id == institution_id
+    ).all()
     latest_acad_map = _build_latest_per_student(
         academic_rows, student_ids, value_attrs=["cgpa", "backlogs"]
     )
@@ -1221,7 +1400,9 @@ def build_faculty_dashboard(db: Session, branch: str | None = None, year: int | 
     latest_backlogs = {sid: data["backlogs"] for sid, data in latest_acad_map.items()}
 
     # Proper latest-semester attendance lookup
-    att_rows = db.query(models.Attendance).all()
+    att_rows = db.query(models.Attendance).filter(
+        models.Attendance.institution_id == institution_id
+    ).all()
     latest_att_data = _build_latest_per_student(
         att_rows, student_ids, value_attrs=["attendance_percentage"]
     )
@@ -1238,7 +1419,9 @@ def build_faculty_dashboard(db: Session, branch: str | None = None, year: int | 
     ]
 
     # Skill averages
-    skill_rows = db.query(models.Skill).all()
+    skill_rows = db.query(models.Skill).filter(
+        models.Skill.institution_id == institution_id
+    ).all()
     skill_sums = {"python": 0, "java": 0, "sql": 0, "machine_learning": 0, "data_science": 0, "communication": 0}
     skill_count = 0
     for sk in skill_rows:
@@ -1279,13 +1462,17 @@ def build_faculty_dashboard(db: Session, branch: str | None = None, year: int | 
     )
 
 
-def build_placement_dashboard(db: Session, branch: str | None = None, year: int | None = None) -> schemas.PlacementDashboardResponse:
-    students = get_students(db, branch=branch, year=year)
+def build_placement_dashboard(db: Session, branch: str | None = None, year: int | None = None, institution_id: int = 1) -> schemas.PlacementDashboardResponse:
+    students = get_students(db, branch=branch, year=year, institution_id=institution_id)
     student_ids = {str(s.student_id) for s in students}
     student_map = {str(s.student_id): s for s in students}
 
-    placement_rows = db.query(models.Placement).all()
-    skill_rows = db.query(models.Skill).all()
+    placement_rows = db.query(models.Placement).filter(
+        models.Placement.institution_id == institution_id
+    ).all()
+    skill_rows = db.query(models.Skill).filter(
+        models.Skill.institution_id == institution_id
+    ).all()
     skill_map = {sk.student_id: sk for sk in skill_rows}
 
     candidates = []
@@ -1350,22 +1537,30 @@ def build_placement_dashboard(db: Session, branch: str | None = None, year: int 
     )
 
 
-def build_recruiter_dashboard(db: Session, branch: str | None = None, min_cgpa: float | None = None, min_employability: float | None = None) -> schemas.RecruiterDashboardResponse:
-    students = get_students(db, branch=branch)
+def build_recruiter_dashboard(db: Session, branch: str | None = None, min_cgpa: float | None = None, min_employability: float | None = None, institution_id: int = 1) -> schemas.RecruiterDashboardResponse:
+    students = get_students(db, branch=branch, institution_id=institution_id)
     student_ids = {str(s.student_id) for s in students}
     student_map = {str(s.student_id): s for s in students}
 
-    placement_rows = db.query(models.Placement).all()
+    placement_rows = db.query(models.Placement).filter(
+        models.Placement.institution_id == institution_id
+    ).all()
     placement_map = {p.student_id: p for p in placement_rows if p.student_id in student_ids}
 
-    skill_rows = db.query(models.Skill).all()
+    skill_rows = db.query(models.Skill).filter(
+        models.Skill.institution_id == institution_id
+    ).all()
     skill_map = {sk.student_id: sk for sk in skill_rows if sk.student_id in student_ids}
 
-    portfolio_rows = db.query(models.Portfolio).all()
+    portfolio_rows = db.query(models.Portfolio).filter(
+        models.Portfolio.institution_id == institution_id
+    ).all()
     portfolio_map = {po.student_id: po for po in portfolio_rows if po.student_id in student_ids}
 
     # Proper latest-semester CGPA lookup
-    academic_rows = db.query(models.Academic).all()
+    academic_rows = db.query(models.Academic).filter(
+        models.Academic.institution_id == institution_id
+    ).all()
     latest_acad_map = _build_latest_per_student(
         academic_rows, student_ids, value_attrs=["cgpa"]
     )
@@ -1433,13 +1628,16 @@ def build_recruiter_dashboard(db: Session, branch: str | None = None, min_cgpa: 
 
 def get_audit_logs(
     db: Session,
+    institution_id: int = 1,
     limit: int = 100,
     offset: int = 0,
     action: str | None = None,
     table_name: str | None = None,
     search: str | None = None,
 ) -> list[models.EditAuditLog]:
-    query = db.query(models.EditAuditLog)
+    query = db.query(models.EditAuditLog).filter(
+        models.EditAuditLog.institution_id == institution_id
+    )
     if action and action != "all":
         query = query.filter(models.EditAuditLog.action == action)
     if table_name and table_name != "all":
@@ -1456,16 +1654,20 @@ def get_audit_logs(
 
 def get_import_history(
     db: Session,
+    institution_id: int = 1,
     limit: int = 50,
     offset: int = 0,
 ) -> list[models.ImportHistory]:
-    return db.query(models.ImportHistory).order_by(models.ImportHistory.created_at.desc()).offset(offset).limit(limit).all()
+    return db.query(models.ImportHistory).filter(
+        models.ImportHistory.institution_id == institution_id
+    ).order_by(models.ImportHistory.created_at.desc()).offset(offset).limit(limit).all()
 
 
 def create_import_history_record(
     db: Session,
     import_batch_id: str,
     admin_email: str,
+    institution_id: int,
     dataset_type: str,
     import_mode: str,
     file_name: str,
@@ -1479,6 +1681,7 @@ def create_import_history_record(
 ) -> models.ImportHistory:
     record = models.ImportHistory(
         import_batch_id=import_batch_id,
+        institution_id=institution_id,
         admin_email=admin_email,
         dataset_type=dataset_type,
         import_mode=import_mode,

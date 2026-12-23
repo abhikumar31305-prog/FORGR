@@ -39,10 +39,12 @@ def get_drift_reports(
     model_type: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin", "faculty")),
+    current_user: models.User = Depends(require_role("admin", "faculty")),
 ):
     """Get recent drift detection reports."""
-    query = db.query(models.DriftReport).order_by(models.DriftReport.created_at.desc())
+    query = db.query(models.DriftReport).filter(
+        models.DriftReport.institution_id == current_user.institution_id
+    ).order_by(models.DriftReport.created_at.desc())
     if model_type:
         query = query.filter(models.DriftReport.model_type == model_type)
     return query.limit(limit).all()
@@ -53,10 +55,15 @@ def trigger_drift_check(
     model_type: str = Query(default="backlog_risk"),
     window_hours: int = Query(default=24, ge=1, le=720),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """Trigger a drift detection check for a model type."""
-    report = ml_monitoring.detect_drift(db, model_type, window_hours)
+    report = ml_monitoring.detect_drift(
+        db,
+        model_type,
+        window_hours,
+        institution_id=current_user.institution_id,
+    )
     if report is None:
         raise HTTPException(
             status_code=400,
@@ -72,10 +79,12 @@ def get_prediction_logs(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin", "faculty")),
+    current_user: models.User = Depends(require_role("admin", "faculty")),
 ):
     """Get recent prediction logs with optional filtering."""
-    query = db.query(models.PredictionLog).order_by(models.PredictionLog.created_at.desc())
+    query = db.query(models.PredictionLog).filter(
+        models.PredictionLog.institution_id == current_user.institution_id
+    ).order_by(models.PredictionLog.created_at.desc())
     if model_type:
         query = query.filter(models.PredictionLog.model_type == model_type)
     if student_id:

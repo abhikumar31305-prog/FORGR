@@ -38,7 +38,12 @@ export function AcademicsPage() {
         return
       }
 
-      const sid = session?.studentId || '1001'
+      const sid = session?.studentId
+      if (!sid) {
+        setError('A linked student profile is required.')
+        setIsLoading(false)
+        return
+      }
       setIsLoading(true)
       setError('')
 
@@ -64,7 +69,11 @@ export function AcademicsPage() {
 
   const onSave = async (e: FormEvent) => {
     e.preventDefault()
-    const sid = session?.studentId || '1001'
+    const sid = session?.studentId
+    if (!sid) {
+      setError('A linked student profile is required.')
+      return
+    }
     setIsSaving(true)
     setError('')
     setSaveMessage('')

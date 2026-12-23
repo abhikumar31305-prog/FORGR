@@ -46,7 +46,7 @@ def get_student_placement_prediction(
     Fetch student database placement metrics and predict placement probability and LPA.
     """
     try:
-        placement_row = crud.get_student_placement(db, student_id)
+        placement_row = crud.get_student_placement(db, student_id, institution_id=current_user.institution_id)
         aptitude = placement_row.aptitude_score if placement_row else 70
         resume = placement_row.resume_score if placement_row else 70
         comm = placement_row.communication_score if placement_row else 70

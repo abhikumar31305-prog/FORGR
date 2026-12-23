@@ -56,10 +56,10 @@ def get_student_employability(
     Fetch student DB profile metrics and evaluate their employability score breakdown.
     """
     try:
-        profile = crud.build_profile_response(db, student_id)
-        placement_row = crud.get_student_placement(db, student_id)
-        skill_row = crud.get_student_skills(db, student_id)
-        portfolio_row = crud.get_student_portfolio(db, student_id)
+        profile = crud.build_profile_response(db, student_id, institution_id=current_user.institution_id)
+        placement_row = crud.get_student_placement(db, student_id, institution_id=current_user.institution_id)
+        skill_row = crud.get_student_skills(db, student_id, institution_id=current_user.institution_id)
+        portfolio_row = crud.get_student_portfolio(db, student_id, institution_id=current_user.institution_id)
 
         aptitude = placement_row.aptitude_score if placement_row else 70
         resume = placement_row.resume_score if placement_row else 70

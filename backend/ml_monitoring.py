@@ -45,12 +45,14 @@ def record_prediction(
     student_id: str,
     model_type: str,
     prediction: str,
+    institution_id: int = 1,
     confidence: Optional[float] = None,
     model_version: Optional[str] = None,
     input_features: Optional[Dict[str, Any]] = None,
 ) -> models.PredictionLog:
     """Log a prediction event for monitoring."""
     log_entry = models.PredictionLog(
+        institution_id=institution_id,
         student_id=student_id,
         model_type=model_type,
         model_version=model_version,
@@ -102,6 +104,7 @@ def detect_drift(
     db: Session,
     model_type: str,
     window_hours: int = 24,
+    institution_id: int = 1,
 ) -> Optional[models.DriftReport]:
     """
     Detect feature drift by comparing recent predictions' input features
@@ -119,6 +122,7 @@ def detect_drift(
         db.query(models.PredictionLog)
         .filter(
             models.PredictionLog.model_type == model_type,
+            models.PredictionLog.institution_id == institution_id,
             models.PredictionLog.created_at >= window_start,
             models.PredictionLog.input_features_json.isnot(None),
         )
@@ -162,6 +166,7 @@ def detect_drift(
     )
 
     report = models.DriftReport(
+        institution_id=institution_id,
         model_type=model_type,
         model_version=active_model.model_version if active_model else None,
         psi_score=total_psi,

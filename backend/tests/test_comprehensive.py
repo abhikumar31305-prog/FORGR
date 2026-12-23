@@ -128,6 +128,44 @@ class TestAuthentication:
         finally:
             db.close()
 
+    def test_refresh_rotation_rejects_reused_refresh_token(self):
+        login_response = self.client.post(
+            "/auth/login",
+            json={"email": "admin@forgr.app", "password": TEST_PASSWORD},
+        )
+        refresh_token = login_response.json()["refresh_token"]
+
+        first_refresh = self.client.post(
+            "/auth/refresh",
+            json={"refresh_token": refresh_token},
+        )
+        assert first_refresh.status_code == 200
+
+        reused_refresh = self.client.post(
+            "/auth/refresh",
+            json={"refresh_token": refresh_token},
+        )
+        assert reused_refresh.status_code == 401
+
+    def test_logout_revokes_active_access_token(self):
+        login_response = self.client.post(
+            "/auth/login",
+            json={"email": "admin@forgr.app", "password": TEST_PASSWORD},
+        )
+        access_token = login_response.json()["access_token"]
+
+        logout_response = self.client.post(
+            "/auth/logout",
+            headers=_auth_header(access_token),
+        )
+        assert logout_response.status_code == 200
+
+        denied_response = self.client.get(
+            "/students",
+            headers=_auth_header(access_token),
+        )
+        assert denied_response.status_code == 401
+
 
 # ── RBAC Tests ───────────────────────────────────────────────────────
 
@@ -424,6 +462,18 @@ class TestIDORVulnerabilities:
         self.client = TestClient(app)
         db = SessionLocal()
         try:
+            institution_two = db.query(models.Institution).filter(
+                models.Institution.code == "TEST-TWO"
+            ).first()
+            if institution_two is None:
+                institution_two = models.Institution(
+                    name="Test Institution Two",
+                    code="TEST-TWO",
+                    is_active=True,
+                )
+                db.add(institution_two)
+                db.flush()
+
             # Ensure test students exist
             for sid, name, email in [
                 ("IDOR001", "Student One", "idor1@test.com"),
@@ -436,7 +486,20 @@ class TestIDORVulnerabilities:
                         email=email,
                         department="CSE",
                         year=2,
+                        institution_id=1,
                     ))
+            cross_tenant_student = db.query(models.Student).filter(
+                models.Student.student_id == "IDOR-TENANT-2"
+            ).first()
+            if cross_tenant_student is None:
+                db.add(models.Student(
+                    student_id="IDOR-TENANT-2",
+                    name="Other Institution Student",
+                    email="tenant2@test.com",
+                    department="CSE",
+                    year=2,
+                    institution_id=institution_two.id,
+                ))
             db.commit()
 
             # Link a student user to IDOR001
@@ -457,6 +520,7 @@ class TestIDORVulnerabilities:
                 db.commit()
             elif student_rec:
                 student_user.linked_profile_id = student_rec.id
+                student_user.institution_id = student_rec.institution_id
                 db.commit()
         finally:
             db.close()
@@ -483,3 +547,25 @@ class TestIDORVulnerabilities:
             headers=_auth_header(token)
         )
         assert response.status_code == 403
+
+    def test_student_cannot_access_cross_institution_profile(self):
+        login_data = _login(self.client, "student1@forgr.app")
+        token = login_data["access_token"]
+
+        response = self.client.get(
+            "/students/IDOR-TENANT-2/profile",
+            headers=_auth_header(token),
+        )
+        assert response.status_code == 403
+
+    def test_student_list_is_limited_to_own_institution(self):
+        login_data = _login(self.client, "student1@forgr.app")
+        token = login_data["access_token"]
+
+        response = self.client.get(
+            "/students",
+            headers=_auth_header(token),
+        )
+        assert response.status_code == 200
+        student_ids = {row["student_id"] for row in response.json()}
+        assert "IDOR-TENANT-2" not in student_ids

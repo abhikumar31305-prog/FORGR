@@ -43,11 +43,13 @@ def upgrade() -> None:
         sa.Column('email', sa.String(), unique=True, index=True, nullable=False),
         sa.Column('password_hash', sa.String(), nullable=False),
         sa.Column('role', sa.String(), nullable=False),
-        sa.Column('linked_profile_id', sa.Integer(), nullable=True),
+        sa.Column(
+            'linked_profile_id',
+            sa.Integer(),
+            sa.ForeignKey('students.id'),
+            nullable=True,
+        ),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-    )
-    op.create_foreign_key(
-        'fk_users_linked_profile_id', 'users', 'students', ['linked_profile_id'], ['id']
     )
 
     # ── academics ────────────────────────────────────────────────────

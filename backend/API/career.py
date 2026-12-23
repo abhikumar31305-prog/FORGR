@@ -56,9 +56,9 @@ def get_student_career_recommendations(
     Fetch student database skills, academic, and portfolio metrics to generate career recommendations.
     """
     try:
-        profile = crud.build_profile_response(db, student_id)
-        skill_row = crud.get_student_skills(db, student_id)
-        portfolio_row = crud.get_student_portfolio(db, student_id)
+        profile = crud.build_profile_response(db, student_id, institution_id=current_user.institution_id)
+        skill_row = crud.get_student_skills(db, student_id, institution_id=current_user.institution_id)
+        portfolio_row = crud.get_student_portfolio(db, student_id, institution_id=current_user.institution_id)
 
         skills_dict = {}
         coding_score = 150

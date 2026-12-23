@@ -1,3 +1,5 @@
+import type { UserSession } from '../types/auth'
+
 const DEFAULT_PRODUCTION_API_URL = 'https://forgr-backend-piho.onrender.com'
 
 function resolveApiBaseUrl(): string {
@@ -51,7 +53,14 @@ async function parseError(response: Response) {
     if (typeof body.detail === 'string') {
       detail = body.detail
     } else if (Array.isArray(body.detail)) {
-      detail = body.detail.map((d: any) => (typeof d === 'string' ? d : d.msg || JSON.stringify(d))).join(', ')
+        detail = body.detail.map((d: unknown) => {
+          if (typeof d === 'string') return d
+          if (typeof d === 'object' && d !== null && 'msg' in d) {
+            const message = d.msg
+            if (typeof message === 'string') return message
+          }
+          return JSON.stringify(d)
+        }).join(', ')
     } else if (typeof body.message === 'string') {
       detail = body.message
     } else if (body.detail) {
@@ -145,6 +154,69 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, authen
   }
 
   if (response.status === 401) {
+    if (path !== '/auth/refresh' && path !== '/auth/logout') {
+      try {
+        const raw = sessionStorage.getItem(SESSION_STORAGE_KEY)
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<UserSession>
+          if (parsed.refreshToken) {
+            const refreshUrl = CONFIGURED_API_URL
+              ? `${CONFIGURED_API_URL}/auth/refresh`
+              : '/auth/refresh'
+            const refreshResponse = await fetch(refreshUrl, {
+              method: 'POST',
+              headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ refresh_token: parsed.refreshToken }),
+            })
+            if (refreshResponse.ok) {
+              const refreshed = await refreshResponse.json() as {
+                access_token: string
+                refresh_token: string
+                user: {
+                  id: number
+                  name: string
+                  email: string
+                  role: UserSession['role']
+                  linked_profile_id?: number | null
+                  student_id?: string | null
+                  created_at: string
+                }
+              }
+              const nextSession: UserSession = {
+                id: refreshed.user.id,
+                name: refreshed.user.name,
+                email: refreshed.user.email,
+                role: refreshed.user.role,
+                studentId: refreshed.user.student_id ?? null,
+                linkedProfileId: refreshed.user.linked_profile_id ?? null,
+                createdAt: refreshed.user.created_at,
+                accessToken: refreshed.access_token,
+                refreshToken: refreshed.refresh_token,
+                tokenType: 'bearer',
+                expiresAt: Math.floor(Date.now() / 1000) + 30 * 60,
+              }
+              sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(nextSession))
+              setAccessToken(refreshed.access_token)
+              headers.set('Authorization', `Bearer ${refreshed.access_token}`)
+
+              const retryUrl = CONFIGURED_API_URL ? `${CONFIGURED_API_URL}${path}` : path
+              const retryResponse = await fetch(retryUrl, { ...init, headers })
+              if (retryResponse.ok) {
+                if (retryResponse.status === 204) return undefined as T
+                return (await retryResponse.json()) as T
+              }
+              response = retryResponse
+            }
+          }
+        }
+      } catch {
+        // Fall through to the normal unauthorized handling below.
+      }
+    }
+
     unauthorizedHandler?.()
     throw new Error('Session expired. Please sign in again.')
   }

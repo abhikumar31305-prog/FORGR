@@ -3,6 +3,7 @@ import time
 import logging
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict, deque
 from fastapi import FastAPI, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,13 +25,17 @@ from auth import (
     login_user,
     refresh_user_tokens,
     register_user,
+    issue_token_response,
     require_role,
+    require_super_admin,
 )
-from security import ENFORCE_HTTPS, verify_password
+from security import ENFORCE_HTTPS, hash_password, verify_password
 
 from database import Base, engine, SessionLocal
 from pathlib import Path
 from uuid import uuid4
+import hashlib
+import secrets
 
 from API import backlog, placement, employability, career, bulk_import, billing
 from routers import model_registry, ml_monitoring
@@ -274,7 +279,12 @@ async def upload_student_resume(
 
     public_url = f"/students/{student_id}/resume/{stored_name}"
     try:
-        crud.update_student_profile(db, student_id, schemas.StudentProfileUpdate(resume_link=public_url))
+        crud.update_student_profile(
+            db,
+            student_id,
+            schemas.StudentProfileUpdate(resume_link=public_url),
+            institution_id=current_user.institution_id,
+        )
         return {"resume_link": public_url, "file_name": file.filename, "size": size}
     except LookupError as exc:
         stored_path.unlink(missing_ok=True)
@@ -294,7 +304,14 @@ def download_student_resume(
     resume_path = UPLOADS_DIR / file_name
     if not resume_path.is_file():
         raise HTTPException(status_code=404, detail="Resume file not found.")
-    crud.record_edit_action(db, "student_profiles", student_id, current_user.email, "resume_download")
+    crud.record_edit_action(
+        db,
+        "student_profiles",
+        student_id,
+        current_user.email,
+        "resume_download",
+        institution_id=current_user.institution_id,
+    )
     db.commit()
     return FileResponse(resume_path, filename=file_name)
 
@@ -356,10 +373,10 @@ def healthcheck():
 def register(
     payload: schemas.RegisterRequest,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     try:
-        response = register_user(db, payload)
+        response = register_user(db, payload, institution_id=current_user.institution_id)
         crud.record_login_attempt(db, payload.email, True, payload.role, "registration")
         return response
     except ValueError as exc:
@@ -389,13 +406,22 @@ def refresh(payload: schemas.RefreshRequest, db: Session = Depends(get_db)):
         raise
 
 
+@app.post("/auth/logout")
+def logout(
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    crud.revoke_user_jwt_sessions(db, current_user.id)
+    return {"message": "Signed out and revoked active sessions."}
+
+
 @app.post("/auth/password-reset/request", status_code=202)
 def request_password_reset(payload: schemas.PasswordResetRequest, db: Session = Depends(get_db)):
     user = crud.get_user_by_email(db, payload.email)
     if user is not None:
         token = crud.create_auth_token(db, user, "password_reset", hours=1)
         send_notification(user.email, "FORGR password reset", f"Use this password reset token: {token}")
-        crud.record_edit_action(db, "auth_tokens", None, user.email, "password_reset_requested")
+        crud.record_edit_action(db, "auth_tokens", None, user.email, "password_reset_requested", institution_id=user.institution_id)
         db.commit()
     return {"message": "If an account exists for that email, password reset instructions will be sent."}
 
@@ -405,7 +431,7 @@ def confirm_password_reset(payload: schemas.PasswordResetConfirm, db: Session = 
     try:
         user = crud.consume_auth_token(db, payload.token, "password_reset")
         user.password_hash = crud.hash_password(payload.password)
-        crud.record_edit_action(db, "users", None, user.email, "password_reset")
+        crud.record_edit_action(db, "users", None, user.email, "password_reset", institution_id=user.institution_id)
         db.commit()
         return {"message": "Password updated. You can sign in with the new password."}
     except ValueError as exc:
@@ -426,7 +452,7 @@ def change_password(
         raise HTTPException(status_code=400, detail="New password must be different from current password.")
     
     current_user.password_hash = crud.hash_password(payload.new_password)
-    crud.record_edit_action(db, "users", None, current_user.email, "password_changed", field_changed="password_hash")
+    crud.record_edit_action(db, "users", None, current_user.email, "password_changed", institution_id=current_user.institution_id, field_changed="password_hash")
     db.commit()
     return {"message": "Password updated successfully."}
 
@@ -438,7 +464,7 @@ def request_email_verification(
 ):
     token = crud.create_auth_token(db, current_user, "email_verification", hours=24)
     send_notification(current_user.email, "Verify your FORGR email", f"Use this email verification token: {token}")
-    crud.record_edit_action(db, "auth_tokens", None, current_user.email, "email_verification_requested")
+    crud.record_edit_action(db, "auth_tokens", None, current_user.email, "email_verification_requested", institution_id=current_user.institution_id)
     db.commit()
     return {"message": "Verification instructions have been queued."}
 
@@ -448,7 +474,7 @@ def confirm_email_verification(payload: schemas.EmailVerificationConfirm, db: Se
     try:
         user = crud.consume_auth_token(db, payload.token, "email_verification")
         crud.mark_email_verified(db, user)
-        crud.record_edit_action(db, "users", None, user.email, "email_verified")
+        crud.record_edit_action(db, "users", None, user.email, "email_verified", institution_id=user.institution_id)
         db.commit()
         return {"message": "Email verification completed."}
     except ValueError as exc:
@@ -466,9 +492,12 @@ def delete_account(
         student = db.query(models.Student).filter(models.Student.id == current_user.linked_profile_id).first()
         if student is not None:
             for model in (models.RiskPrediction, models.Placement, models.Portfolio, models.Skill, models.Attendance, models.Academic, models.StudentProfile):
-                db.query(model).filter(model.student_id == student.student_id).delete()
+                db.query(model).filter(
+                    model.student_id == student.student_id,
+                    model.institution_id == student.institution_id,
+                ).delete()
             db.delete(student)
-    crud.record_edit_action(db, "users", None, current_user.email, "account_deleted")
+    crud.record_edit_action(db, "users", None, current_user.email, "account_deleted", institution_id=current_user.institution_id)
     db.delete(current_user)
     db.commit()
     return {"message": "Account deleted."}
@@ -489,13 +518,19 @@ def export_account_data(
     if student:
         export["academics"] = [
             {column.name: getattr(row, column.name) for column in models.Academic.__table__.columns}
-            for row in db.query(models.Academic).filter(models.Academic.student_id == student.student_id).all()
+            for row in db.query(models.Academic).filter(
+                models.Academic.institution_id == student.institution_id,
+                models.Academic.student_id == student.student_id,
+            ).all()
         ]
         export["attendance"] = [
             {column.name: getattr(row, column.name) for column in models.Attendance.__table__.columns}
-            for row in db.query(models.Attendance).filter(models.Attendance.student_id == student.student_id).all()
+            for row in db.query(models.Attendance).filter(
+                models.Attendance.institution_id == student.institution_id,
+                models.Attendance.student_id == student.student_id,
+            ).all()
         ]
-    crud.record_edit_action(db, "users", None, current_user.email, "account_exported")
+    crud.record_edit_action(db, "users", None, current_user.email, "account_exported", institution_id=current_user.institution_id)
     db.commit()
     return export
 
@@ -505,15 +540,359 @@ def me(current_user: models.User = Depends(get_current_user), db: Session = Depe
     return build_user_response(db, current_user)
 
 
+# ── Institution Administration ─────────────────────────────────────
+
+def _require_institution_access(
+    current_user: models.User,
+    institution_id: int,
+    db: Session,
+) -> models.Institution:
+    institution = db.query(models.Institution).filter(
+        models.Institution.id == institution_id
+    ).first()
+    if institution is None:
+        raise HTTPException(status_code=404, detail="Institution not found.")
+
+    role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    if role == "super_admin":
+        return institution
+    if role == "admin" and current_user.institution_id == institution_id:
+        return institution
+    raise HTTPException(status_code=403, detail="Institution access denied.")
+
+
+@app.post("/api/institutions", response_model=schemas.InstitutionResponse, status_code=201)
+def create_institution(
+    payload: schemas.InstitutionCreate,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_super_admin()),
+):
+    code = payload.code.strip().upper()
+    if db.query(models.Institution).filter(
+        (models.Institution.code == code)
+        | (models.Institution.name.ilike(payload.name.strip()))
+    ).first():
+        raise HTTPException(status_code=409, detail="Institution name or code already exists.")
+
+    institution = models.Institution(
+        name=payload.name.strip(),
+        code=code,
+        slug=payload.slug.strip().lower() if payload.slug else None,
+        contact_email=payload.contact_email.strip().lower() if payload.contact_email else None,
+        address=payload.address.strip() if payload.address else None,
+        onboarding_status="pending",
+        is_active=True,
+    )
+    db.add(institution)
+    db.commit()
+    db.refresh(institution)
+    return institution
+
+
+@app.get("/api/institutions", response_model=list[schemas.InstitutionResponse])
+def list_institutions(
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    search: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    query = db.query(models.Institution)
+    if role == "super_admin":
+        if search:
+            term = f"%{search.strip()}%"
+            query = query.filter(
+                (models.Institution.name.ilike(term))
+                | (models.Institution.code.ilike(term))
+            )
+    else:
+        query = query.filter(models.Institution.id == current_user.institution_id)
+    institutions = query.order_by(models.Institution.id).offset(offset).limit(limit).all()
+    return institutions
+
+
+@app.get("/api/institutions/{institution_id}", response_model=schemas.InstitutionResponse)
+def get_institution(
+    institution_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    return _require_institution_access(current_user, institution_id, db)
+
+
+@app.patch("/api/institutions/{institution_id}", response_model=schemas.InstitutionResponse)
+def update_institution(
+    institution_id: int,
+    payload: schemas.InstitutionUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    updates = payload.model_dump(exclude_unset=True)
+
+    if role != "super_admin":
+        updates.pop("is_active", None)
+    for field, value in updates.items():
+        if value is not None:
+            if field in ("code", "slug"):
+                value = value.strip().upper() if field == "code" else value.strip().lower()
+            setattr(institution, field, value)
+    db.commit()
+    db.refresh(institution)
+    return institution
+
+
+@app.post("/api/institutions/{institution_id}/activate", response_model=schemas.InstitutionResponse)
+def activate_institution(
+    institution_id: int,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_super_admin()),
+):
+    institution = db.query(models.Institution).filter(models.Institution.id == institution_id).first()
+    if institution is None:
+        raise HTTPException(status_code=404, detail="Institution not found.")
+    institution.is_active = True
+    db.commit()
+    db.refresh(institution)
+    return institution
+
+
+@app.post("/api/institutions/{institution_id}/deactivate", response_model=schemas.InstitutionResponse)
+def deactivate_institution(
+    institution_id: int,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_super_admin()),
+):
+    institution = db.query(models.Institution).filter(models.Institution.id == institution_id).first()
+    if institution is None:
+        raise HTTPException(status_code=404, detail="Institution not found.")
+    institution.is_active = False
+    db.commit()
+    db.refresh(institution)
+    return institution
+
+
+@app.patch("/api/institutions/{institution_id}/users/{user_id}")
+def assign_user_to_institution(
+    institution_id: int,
+    user_id: int,
+    payload: schemas.InstitutionMembershipUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    if payload.institution_id != institution_id:
+        raise HTTPException(status_code=400, detail="Membership institution does not match the requested institution.")
+
+    target = db.query(models.User).filter(models.User.id == user_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    if role == "admin" and target.institution_id != institution_id:
+        raise HTTPException(status_code=403, detail="Institution administrators cannot manage users outside their institution.")
+    target_role = target.role.value if hasattr(target.role, "value") else str(target.role)
+    if role == "admin" and target_role == "super_admin":
+        raise HTTPException(status_code=403, detail="Institution administrators cannot manage platform super administrators.")
+    if payload.role == "super_admin" and role != "super_admin":
+        raise HTTPException(status_code=403, detail="Only super administrators can assign the super-admin role.")
+
+    target.institution_id = institution.id
+    if payload.role is not None:
+        target.role = payload.role
+    db.commit()
+    db.refresh(target)
+    return {"message": "Institution membership updated.", "user_id": target.id, "institution_id": institution.id, "role": target.role.value if hasattr(target.role, "value") else str(target.role)}
+
+
+@app.post("/api/institutions/{institution_id}/invitations", response_model=schemas.InstitutionInvitationResponse, status_code=201)
+def create_institution_invitation(
+    institution_id: int,
+    payload: schemas.InstitutionInvitationCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    if payload.role == "super_admin":
+        raise HTTPException(status_code=403, detail="Super-admin invitations are not institution-managed.")
+    if not institution.is_active:
+        raise HTTPException(status_code=409, detail="Institution is inactive.")
+
+    raw_token = secrets.token_urlsafe(32)
+    invitation = models.InstitutionInvitation(
+        institution_id=institution.id,
+        email=payload.email.strip().lower(),
+        role=payload.role,
+        token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        invited_by_user_id=current_user.id,
+    )
+    db.add(invitation)
+    db.commit()
+    db.refresh(invitation)
+    send_notification(
+        invitation.email,
+        "FORGR institution invitation",
+        f"Your institution invitation token: {raw_token}",
+    )
+    return invitation
+
+
+@app.post("/auth/invitations/accept", response_model=schemas.LoginResponse)
+def accept_institution_invitation(
+    payload: schemas.InstitutionInvitationAccept,
+    db: Session = Depends(get_db),
+):
+    token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
+    invitation = db.query(models.InstitutionInvitation).filter(
+        models.InstitutionInvitation.token_hash == token_hash,
+        models.InstitutionInvitation.used_at.is_(None),
+        models.InstitutionInvitation.expires_at > datetime.now(timezone.utc),
+    ).first()
+    if invitation is None:
+        raise HTTPException(status_code=400, detail="Invitation is invalid or has expired.")
+    institution = db.query(models.Institution).filter(models.Institution.id == invitation.institution_id).first()
+    if institution is None or not institution.is_active:
+        raise HTTPException(status_code=409, detail="Invitation institution is inactive or unavailable.")
+
+    user = crud.get_user_by_email(db, invitation.email)
+    if user is None:
+        user = models.User(
+            email=invitation.email,
+            password_hash=hash_password(payload.password),
+            role=invitation.role,
+            institution_id=institution.id,
+        )
+        db.add(user)
+        db.flush()
+    else:
+        if user.institution_id not in (institution.id, 1):
+            raise HTTPException(status_code=409, detail="Email belongs to another institution.")
+        user.password_hash = hash_password(payload.password)
+        user.role = invitation.role
+        user.institution_id = institution.id
+
+    invitation.used_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return issue_token_response(db, user)
+
+
+@app.get("/api/institutions/{institution_id}/cohorts", response_model=list[schemas.CohortResponse])
+def list_cohorts(
+    institution_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    return db.query(models.Cohort).filter(
+        models.Cohort.institution_id == institution.id
+    ).order_by(models.Cohort.id).all()
+
+
+@app.post("/api/institutions/{institution_id}/cohorts", response_model=schemas.CohortResponse, status_code=201)
+def create_cohort(
+    institution_id: int,
+    payload: schemas.CohortCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    code = payload.code.strip().upper()
+    existing = db.query(models.Cohort).filter(
+        models.Cohort.institution_id == institution.id,
+        models.Cohort.code == code,
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Cohort code already exists in this institution.")
+    cohort = models.Cohort(
+        institution_id=institution.id,
+        name=payload.name.strip(),
+        code=code,
+        department=payload.department.strip() if payload.department else None,
+        year=payload.year,
+        is_active=True,
+    )
+    db.add(cohort)
+    db.commit()
+    db.refresh(cohort)
+    return cohort
+
+
+@app.patch("/api/institutions/{institution_id}/cohorts/{cohort_id}", response_model=schemas.CohortResponse)
+def update_cohort(
+    institution_id: int,
+    cohort_id: int,
+    payload: schemas.CohortUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    cohort = db.query(models.Cohort).filter(
+        models.Cohort.id == cohort_id,
+        models.Cohort.institution_id == institution.id,
+    ).first()
+    if cohort is None:
+        raise HTTPException(status_code=404, detail="Cohort not found.")
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
+        if value is not None:
+            setattr(cohort, field, value.strip().upper() if field == "code" and isinstance(value, str) else value)
+    db.commit()
+    db.refresh(cohort)
+    return cohort
+
+
+@app.post("/api/institutions/{institution_id}/cohorts/{cohort_id}/members")
+def add_cohort_member(
+    institution_id: int,
+    cohort_id: int,
+    payload: schemas.CohortMembershipCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    institution = _require_institution_access(current_user, institution_id, db)
+    cohort = db.query(models.Cohort).filter(
+        models.Cohort.id == cohort_id,
+        models.Cohort.institution_id == institution.id,
+    ).first()
+    if cohort is None:
+        raise HTTPException(status_code=404, detail="Cohort not found.")
+    user = db.query(models.User).filter(
+        models.User.id == payload.user_id,
+        models.User.institution_id == institution.id,
+    ).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Institution member not found.")
+    existing = db.query(models.CohortMembership).filter(
+        models.CohortMembership.institution_id == institution.id,
+        models.CohortMembership.cohort_id == cohort.id,
+        models.CohortMembership.user_id == user.id,
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="User is already a cohort member.")
+    membership = models.CohortMembership(
+        institution_id=institution.id,
+        cohort_id=cohort.id,
+        user_id=user.id,
+    )
+    db.add(membership)
+    db.commit()
+    db.refresh(membership)
+    return {"institution_id": institution.id, "cohort_id": cohort.id, "user_id": user.id}
+
+
 # ── Students ─────────────────────────────────────────────────────────
 
 @app.post("/students", response_model=schemas.StudentResponse)
 def create_student(
     student: schemas.StudentCreate,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
-    return crud.create_student(db, student)
+    return crud.create_student(db, student, institution_id=current_user.institution_id)
 
 @app.get("/students")
 def get_students(
@@ -523,9 +902,17 @@ def get_students(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("student", "faculty", "placement_cell", "parent", "recruiter", "admin")),
+    current_user: models.User = Depends(require_role("student", "faculty", "placement_cell", "parent", "recruiter", "admin")),
 ):
-    return crud.get_students(db, branch=branch, year=year, risk=risk, offset=offset, limit=limit)
+    return crud.get_students(
+        db,
+        branch=branch,
+        year=year,
+        risk=risk,
+        offset=offset,
+        limit=limit,
+        institution_id=current_user.institution_id,
+    )
 
 
 # ── Student Profile ──────────────────────────────────────────────────
@@ -538,7 +925,7 @@ def get_student_profile(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.build_profile_response(db, student_id)
+        return crud.build_profile_response(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -552,8 +939,8 @@ def update_student_profile(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        crud.update_student_profile(db, student_id, payload)
-        return crud.build_profile_response(db, student_id)
+        crud.update_student_profile(db, student_id, payload, institution_id=current_user.institution_id)
+        return crud.build_profile_response(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -566,7 +953,7 @@ def get_student_report_card(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.build_profile_response(db, student_id)
+        return crud.build_profile_response(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -581,7 +968,7 @@ def get_student_academics(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.get_student_academics(db, student_id)
+        return crud.get_student_academics(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -595,7 +982,7 @@ def update_student_academics(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_academics(db, student_id, payload)
+        return crud.update_student_academics(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -608,7 +995,7 @@ def get_student_attendance(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.get_student_attendance(db, student_id)
+        return crud.get_student_attendance(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -622,7 +1009,7 @@ def update_student_attendance(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_attendance(db, student_id, payload)
+        return crud.update_student_attendance(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -635,7 +1022,7 @@ def get_student_skills(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        row = crud.get_student_skills(db, student_id)
+        row = crud.get_student_skills(db, student_id, institution_id=current_user.institution_id)
         if row is None:
             return schemas.SkillResponse()
         return row
@@ -652,7 +1039,7 @@ def update_student_skills(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_skills(db, student_id, payload)
+        return crud.update_student_skills(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -665,7 +1052,7 @@ def get_student_placement(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        row = crud.get_student_placement(db, student_id)
+        row = crud.get_student_placement(db, student_id, institution_id=current_user.institution_id)
         if row is None:
             return schemas.PlacementResponse()
         return row
@@ -682,7 +1069,7 @@ def update_student_placement(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_placement(db, student_id, payload)
+        return crud.update_student_placement(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -695,7 +1082,7 @@ def get_student_portfolio(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        row = crud.get_student_portfolio(db, student_id)
+        row = crud.get_student_portfolio(db, student_id, institution_id=current_user.institution_id)
         if row is None:
             return schemas.PortfolioResponse()
         return row
@@ -712,7 +1099,7 @@ def update_student_portfolio(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_portfolio(db, student_id, payload)
+        return crud.update_student_portfolio(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -725,7 +1112,7 @@ def get_student_risk(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        row = crud.get_student_risk(db, student_id)
+        row = crud.get_student_risk(db, student_id, institution_id=current_user.institution_id)
         if row is None:
             return schemas.RiskPredictionResponse()
         return row
@@ -742,7 +1129,7 @@ def update_student_risk(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.update_student_risk(db, student_id, payload)
+        return crud.update_student_risk(db, student_id, payload, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -757,7 +1144,7 @@ def dashboard_student(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.build_student_dashboard(db, student_id)
+        return crud.build_student_dashboard(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -767,9 +1154,9 @@ def dashboard_admin(
     branch: str | None = Query(default=None),
     year: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
-    return crud.build_admin_dashboard(db, branch=branch, year=year)
+    return crud.build_admin_dashboard(db, branch=branch, year=year, institution_id=current_user.institution_id)
 
 
 @app.get("/dashboard/parent/{student_id}", response_model=schemas.ParentDashboardResponse)
@@ -780,7 +1167,7 @@ def dashboard_parent(
 ):
     check_student_access(current_user, student_id, db)
     try:
-        return crud.build_parent_dashboard(db, student_id)
+        return crud.build_parent_dashboard(db, student_id, institution_id=current_user.institution_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -790,9 +1177,9 @@ def dashboard_faculty(
     branch: str | None = Query(default=None),
     year: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("faculty", "admin")),
+    current_user: models.User = Depends(require_role("faculty", "admin")),
 ):
-    return crud.build_faculty_dashboard(db, branch=branch, year=year)
+    return crud.build_faculty_dashboard(db, branch=branch, year=year, institution_id=current_user.institution_id)
 
 
 @app.get("/dashboard/placement", response_model=schemas.PlacementDashboardResponse)
@@ -800,9 +1187,9 @@ def dashboard_placement(
     branch: str | None = Query(default=None),
     year: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("placement_cell", "admin")),
+    current_user: models.User = Depends(require_role("placement_cell", "admin")),
 ):
-    return crud.build_placement_dashboard(db, branch=branch, year=year)
+    return crud.build_placement_dashboard(db, branch=branch, year=year, institution_id=current_user.institution_id)
 
 
 @app.get("/dashboard/recruiter", response_model=schemas.RecruiterDashboardResponse)
@@ -811,9 +1198,9 @@ def dashboard_recruiter(
     min_cgpa: float | None = Query(default=None),
     min_employability: float | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("recruiter", "admin")),
+    current_user: models.User = Depends(require_role("recruiter", "admin")),
 ):
-    return crud.build_recruiter_dashboard(db, branch=branch, min_cgpa=min_cgpa, min_employability=min_employability)
+    return crud.build_recruiter_dashboard(db, branch=branch, min_cgpa=min_cgpa, min_employability=min_employability, institution_id=current_user.institution_id)
 
 # ── Admin Audit Logs & Import History Endpoints ──────────────────────
 
@@ -825,10 +1212,18 @@ def get_admin_audit_logs(
     table_name: str | None = Query(default=None),
     search: str | None = Query(default=None),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] Retrieve system mutation audit trail."""
-    return crud.get_audit_logs(db, limit=limit, offset=offset, action=action, table_name=table_name, search=search)
+    return crud.get_audit_logs(
+        db,
+        institution_id=current_user.institution_id,
+        limit=limit,
+        offset=offset,
+        action=action,
+        table_name=table_name,
+        search=search,
+    )
 
 
 @app.get("/api/admin/import-history", response_model=list[schemas.ImportHistoryItem])
@@ -836,10 +1231,15 @@ def get_admin_import_history(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] Retrieve institutional bulk import history batches."""
-    return crud.get_import_history(db, limit=limit, offset=offset)
+    return crud.get_import_history(
+        db,
+        institution_id=current_user.institution_id,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @app.post(
@@ -850,11 +1250,11 @@ def get_admin_import_history(
 def admin_create_student(
     payload: schemas.AdminStudentCreate,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     try:
         student, temporary_password = crud.create_admin_student(
-            db, payload
+            db, payload, institution_id=current_user.institution_id
         )
 
         return schemas.AdminStudentCreateResponse(

@@ -69,6 +69,11 @@ const RecruiterDashboardPage = lazy(() =>
     default: module.RecruiterDashboardPage,
   })),
 )
+const SuperAdminInstitutionsPage = lazy(() =>
+  import('./pages/admin/SuperAdminInstitutionsPage').then((module) => ({
+    default: module.SuperAdminInstitutionsPage,
+  })),
+)
 
 // Feature pages
 const AcademicsPage = lazy(() =>
@@ -100,7 +105,7 @@ function HomeRedirect() {
   return <Navigate to={dashboardRouteForRole(session.role)} replace />
 }
 
-const ALL_ROLES = ['student', 'admin', 'faculty', 'placement_cell', 'parent', 'recruiter'] as const
+const ALL_ROLES = ['student', 'admin', 'faculty', 'placement_cell', 'parent', 'recruiter', 'super_admin'] as const
 const NON_RECRUITER_ROLES = ['student', 'admin', 'faculty', 'placement_cell', 'parent'] as const
 
 function App() {
@@ -131,6 +136,17 @@ function App() {
             <ProtectedRoute allowedRoles={['admin']}>
               <AppLayout>
                 <AdminDashboardPage />
+              </AppLayout>
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/super-admin"
+          element={
+            <ProtectedRoute allowedRoles={['super_admin']}>
+              <AppLayout>
+                <SuperAdminInstitutionsPage />
               </AppLayout>
             </ProtectedRoute>
           }

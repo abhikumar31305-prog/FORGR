@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Literal, Optional
 # ── Common Types ─────────────────────────────────────────────────────
 
 Role = Literal[
+    "super_admin",
     "student",
     "faculty",
     "placement_cell",
@@ -114,6 +115,98 @@ class LoginResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     user: AuthUserResponse
+
+
+class InstitutionCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=255)
+    code: str = Field(min_length=2, max_length=64)
+    slug: Optional[str] = Field(default=None, min_length=2, max_length=128)
+    contact_email: Optional[str] = Field(default=None, max_length=255)
+    address: Optional[str] = Field(default=None, max_length=2000)
+
+
+class InstitutionUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    code: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    slug: Optional[str] = Field(default=None, min_length=2, max_length=128)
+    contact_email: Optional[str] = Field(default=None, max_length=255)
+    address: Optional[str] = Field(default=None, max_length=2000)
+    onboarding_status: Optional[str] = Field(default=None, max_length=32)
+
+
+class InstitutionResponse(BaseModel):
+    id: int
+    name: str
+    code: str
+    slug: Optional[str]
+    contact_email: Optional[str]
+    address: Optional[str]
+    onboarding_status: str
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class InstitutionMembershipUpdate(BaseModel):
+    institution_id: int = Field(gt=0)
+    role: Optional[Role] = None
+
+
+class InstitutionInvitationCreate(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    role: Literal["admin", "faculty", "placement_cell", "student", "parent", "recruiter"]
+
+
+class InstitutionInvitationResponse(BaseModel):
+    id: int
+    institution_id: int
+    email: str
+    role: str
+    expires_at: datetime
+    used_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class InstitutionInvitationAccept(BaseModel):
+    token: str = Field(min_length=20)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class CohortCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=128)
+    code: str = Field(min_length=2, max_length=64)
+    department: Optional[str] = Field(default=None, max_length=128)
+    year: Optional[int] = Field(default=None, ge=1, le=5)
+
+
+class CohortUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=128)
+    code: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    department: Optional[str] = Field(default=None, max_length=128)
+    year: Optional[int] = Field(default=None, ge=1, le=5)
+    is_active: Optional[bool] = None
+
+
+class CohortResponse(BaseModel):
+    id: int
+    institution_id: int
+    name: str
+    code: str
+    department: Optional[str]
+    year: Optional[int]
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class CohortMembershipCreate(BaseModel):
+    user_id: int = Field(gt=0)
 
 
 # ── Profile ──────────────────────────────────────────────────────────

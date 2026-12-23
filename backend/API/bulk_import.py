@@ -98,13 +98,17 @@ def _extract_val(row: Dict[str, Any], keys: List[str], default: Any = None) -> A
     return default
 
 
-def _check_admin_subscription_access(db: Session, admin_email: str, incoming_rows: int = 0, is_replace: bool = False):
+def _check_admin_subscription_access(db: Session, admin_email: str, incoming_rows: int = 0, is_replace: bool = False, institution_id: int = 1):
     """
     Enforces that institutional administrators hold an active or trialing subscription,
     and that managed student profile counts do not exceed the plan quota.
     """
     from API.billing import get_or_create_subscription
-    sub = get_or_create_subscription(db, admin_email)
+    sub = get_or_create_subscription(
+        db,
+        admin_email,
+        institution_id=institution_id,
+    )
     now = datetime.now(timezone.utc)
 
     def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -141,7 +145,9 @@ def _check_admin_subscription_access(db: Session, admin_email: str, incoming_row
         )
 
     # Validate profile quota capacity
-    existing_students = db.query(models.Student.id).count()
+    existing_students = db.query(models.Student.id).filter(
+        models.Student.institution_id == institution_id
+    ).count()
     projected_total = incoming_rows if is_replace else (existing_students + incoming_rows)
 
     if projected_total > sub.profile_limit:
@@ -161,12 +167,15 @@ def _generate_cohort_analysis(
     mode: str = "append",
     newly_added: int = 0,
     updated_existing: int = 0,
+    institution_id: int = 1,
 ) -> Dict[str, Any]:
     """
     Analyzes the entire student database post-import/update and derives
     institution-wide metrics and automated operational action directives.
     """
-    all_students = db.query(models.Student).all()
+    all_students = db.query(models.Student).filter(
+        models.Student.institution_id == institution_id
+    ).all()
     total_students = len(all_students)
     if total_students == 0:
         return {
@@ -192,10 +201,18 @@ def _generate_cohort_analysis(
     # Department distribution
     dept_dist = dict(Counter(s.department for s in all_students if s.department))
 
-    risks = db.query(models.RiskPrediction).all()
-    placements = db.query(models.Placement).all()
-    academics = db.query(models.Academic).all()
-    attendances = db.query(models.Attendance).all()
+    risks = db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.institution_id == institution_id
+    ).all()
+    placements = db.query(models.Placement).filter(
+        models.Placement.institution_id == institution_id
+    ).all()
+    academics = db.query(models.Academic).filter(
+        models.Academic.institution_id == institution_id
+    ).all()
+    attendances = db.query(models.Attendance).filter(
+        models.Attendance.institution_id == institution_id
+    ).all()
 
     # Calculate latest-semester values per student
     latest_cgpa_map: Dict[str, tuple] = {}  # sid -> (sem, cgpa, backlogs)
@@ -284,17 +301,56 @@ def _generate_cohort_analysis(
     }
 
 
-def _clear_previous_student_data(db: Session) -> None:
+def _clear_previous_student_data(db: Session, institution_id: int) -> None:
     """Safely wipe previous student records so analytics only compute on the new dataset."""
-    db.query(models.RiskPrediction).delete()
-    db.query(models.Placement).delete()
-    db.query(models.Portfolio).delete()
-    db.query(models.Skill).delete()
-    db.query(models.Attendance).delete()
-    db.query(models.Academic).delete()
-    db.query(models.StudentProfile).delete()
-    db.query(models.User).filter(models.User.role == "student").delete()
-    db.query(models.Student).delete()
+    student_ids = [
+        row.student_id
+        for row in db.query(models.Student.student_id).filter(
+            models.Student.institution_id == institution_id
+        ).all()
+    ]
+    if not student_ids:
+        db.commit()
+        return
+    db.query(models.RiskPrediction).filter(
+        models.RiskPrediction.institution_id == institution_id,
+        models.RiskPrediction.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.Placement).filter(
+        models.Placement.institution_id == institution_id,
+        models.Placement.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.Portfolio).filter(
+        models.Portfolio.institution_id == institution_id,
+        models.Portfolio.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.Skill).filter(
+        models.Skill.institution_id == institution_id,
+        models.Skill.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.Attendance).filter(
+        models.Attendance.institution_id == institution_id,
+        models.Attendance.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.Academic).filter(
+        models.Academic.institution_id == institution_id,
+        models.Academic.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    db.query(models.StudentProfile).filter(
+        models.StudentProfile.institution_id == institution_id,
+        models.StudentProfile.student_id.in_(student_ids),
+    ).delete(synchronize_session=False)
+    student_records = db.query(models.Student).filter(
+        models.Student.institution_id == institution_id
+    ).all()
+    student_db_ids = [student.id for student in student_records]
+    if student_db_ids:
+        db.query(models.User).filter(
+            models.User.linked_profile_id.in_(student_db_ids)
+        ).delete(synchronize_session=False)
+    db.query(models.Student).filter(
+        models.Student.institution_id == institution_id
+    ).delete(synchronize_session=False)
     db.commit()
 
 
@@ -305,6 +361,7 @@ def _process_unified_dataset_rows(
     rows: List[dict],
     current_user_email: str,
     replace_existing: bool = True,
+    institution_id: int = 1,
 ) -> Dict[str, Any]:
     """
     High performance batch extractor and synchronization pipeline.
@@ -313,14 +370,18 @@ def _process_unified_dataset_rows(
     provisions login credentials, and derives institutional cohort analytics.
     """
     if replace_existing:
-        _clear_previous_student_data(db)
+        _clear_previous_student_data(db, institution_id)
         existing_student_ids = set()
-        existing_user_emails = {u.email.lower() for u in db.query(models.User.email).all()}
+        existing_user_emails = {u.email.lower() for u in db.query(models.User.email).filter(models.User.institution_id == institution_id).all()}
     else:
-        existing_student_ids = {str(s.student_id) for s in db.query(models.Student.student_id).all()}
-        existing_user_emails = {u.email.lower() for u in db.query(models.User.email).all()}
+        existing_student_ids = {str(s.student_id) for s in db.query(models.Student.student_id).filter(models.Student.institution_id == institution_id).all()}
+        existing_user_emails = {u.email.lower() for u in db.query(models.User.email).filter(models.User.institution_id == institution_id).all()}
 
-    seed_password = os.getenv("FORGR_SEED_PASSWORD", "demo123")
+    seed_password = os.getenv("FORGR_SEED_PASSWORD")
+    if not seed_password:
+        if os.getenv("FORGR_ENV", "development").lower() == "production":
+            raise RuntimeError("FORGR_SEED_PASSWORD must be configured in production.")
+        seed_password = "forgr-test-password"
     default_pass_hash = hash_password(seed_password)
     imported = 0
     newly_added = 0
@@ -562,14 +623,38 @@ def _process_unified_dataset_rows(
         # 1. Process Existing Students (In-place updates & upserts)
         if existing_in_chunk:
             e_sids = [r["student_id"] for r in existing_in_chunk]
-            db_students = {s.student_id: s for s in db.query(models.Student).filter(models.Student.student_id.in_(e_sids)).all()}
-            db_acads = {(a.student_id, a.semester): a for a in db.query(models.Academic).filter(models.Academic.student_id.in_(e_sids)).all()}
-            db_atts = {(a.student_id, a.semester): a for a in db.query(models.Attendance).filter(models.Attendance.student_id.in_(e_sids)).all()}
-            db_skills = {s.student_id: s for s in db.query(models.Skill).filter(models.Skill.student_id.in_(e_sids)).all()}
-            db_ports = {p.student_id: p for p in db.query(models.Portfolio).filter(models.Portfolio.student_id.in_(e_sids)).all()}
-            db_plcs = {p.student_id: p for p in db.query(models.Placement).filter(models.Placement.student_id.in_(e_sids)).all()}
-            db_risks = {r.student_id: r for r in db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id.in_(e_sids)).all()}
-            db_profs = {p.student_id: p for p in db.query(models.StudentProfile).filter(models.StudentProfile.student_id.in_(e_sids)).all()}
+            db_students = {s.student_id: s for s in db.query(models.Student).filter(
+                models.Student.institution_id == institution_id,
+                models.Student.student_id.in_(e_sids),
+            ).all()}
+            db_acads = {(a.student_id, a.semester): a for a in db.query(models.Academic).filter(
+                models.Academic.institution_id == institution_id,
+                models.Academic.student_id.in_(e_sids),
+            ).all()}
+            db_atts = {(a.student_id, a.semester): a for a in db.query(models.Attendance).filter(
+                models.Attendance.institution_id == institution_id,
+                models.Attendance.student_id.in_(e_sids),
+            ).all()}
+            db_skills = {s.student_id: s for s in db.query(models.Skill).filter(
+                models.Skill.institution_id == institution_id,
+                models.Skill.student_id.in_(e_sids),
+            ).all()}
+            db_ports = {p.student_id: p for p in db.query(models.Portfolio).filter(
+                models.Portfolio.institution_id == institution_id,
+                models.Portfolio.student_id.in_(e_sids),
+            ).all()}
+            db_plcs = {p.student_id: p for p in db.query(models.Placement).filter(
+                models.Placement.institution_id == institution_id,
+                models.Placement.student_id.in_(e_sids),
+            ).all()}
+            db_risks = {r.student_id: r for r in db.query(models.RiskPrediction).filter(
+                models.RiskPrediction.institution_id == institution_id,
+                models.RiskPrediction.student_id.in_(e_sids),
+            ).all()}
+            db_profs = {p.student_id: p for p in db.query(models.StudentProfile).filter(
+                models.StudentProfile.institution_id == institution_id,
+                models.StudentProfile.student_id.in_(e_sids),
+            ).all()}
 
             for r in existing_in_chunk:
                 sid = r["student_id"]
@@ -596,6 +681,7 @@ def _process_unified_dataset_rows(
                     acad.external_avg = r["external_avg"]
                 else:
                     db.add(models.Academic(
+                        institution_id=institution_id,
                         student_id=sid, semester=sem, cgpa=r["cgpa"], sgpa=r["sgpa"],
                         class_rank=r["class_rank"], backlogs=r["backlogs"],
                         internal_avg=r["internal_avg"], external_avg=r["external_avg"]
@@ -610,6 +696,7 @@ def _process_unified_dataset_rows(
                     att.low_attendance = r["low_att"]
                 else:
                     db.add(models.Attendance(
+                        institution_id=institution_id,
                         student_id=sid, semester=sem, attendance_percentage=r["att_pct"],
                         classes_attended=r["classes_att"], classes_conducted=r["classes_cond"],
                         low_attendance=r["low_att"]
@@ -627,6 +714,7 @@ def _process_unified_dataset_rows(
                     sk.communication = r["comm_s"]
                 else:
                     db.add(models.Skill(
+                        institution_id=institution_id,
                         student_id=sid, coding_score=r["coding_score"], python=r["python_s"],
                         java=r["java_s"], sql=r["sql_s"], machine_learning=r["ml_s"],
                         data_science=r["ds_s"], communication=r["comm_s"]
@@ -641,6 +729,7 @@ def _process_unified_dataset_rows(
                     pf.github_score = r["gh_score"]
                 else:
                     db.add(models.Portfolio(
+                        institution_id=institution_id,
                         student_id=sid, projects=r["projects"], certifications=r["certs"],
                         github_repositories=r["gh_repos"], github_score=r["gh_score"]
                     ))
@@ -658,6 +747,7 @@ def _process_unified_dataset_rows(
                     plc.package_lpa = r["pkg_lpa"]
                 else:
                     db.add(models.Placement(
+                        institution_id=institution_id,
                         student_id=sid, aptitude_score=r["aptitude"], resume_score=r["resume"],
                         communication_score=r["comm_s"], interview_readiness=r["interview"],
                         employability_score=r["emp_score"], placement_probability=r["plc_prob"],
@@ -675,6 +765,7 @@ def _process_unified_dataset_rows(
                     rk.ai_suggestion = r["ai_sugg"]
                 else:
                     db.add(models.RiskPrediction(
+                        institution_id=institution_id,
                         student_id=sid, backlog_risk=r["backlog_risk"], dropout_risk=r["dropout_risk"],
                         attendance_risk=r["att_risk"], placement_risk=r["plc_risk"],
                         overall_risk=r["overall_risk"], ai_suggestion=r["ai_sugg"]
@@ -685,7 +776,7 @@ def _process_unified_dataset_rows(
                 if prf:
                     prf.profile_json = json.dumps(r["profile_payload"])
                 else:
-                    db.add(models.StudentProfile(student_id=sid, profile_json=json.dumps(r["profile_payload"])))
+                    db.add(models.StudentProfile(institution_id=institution_id, student_id=sid, profile_json=json.dumps(r["profile_payload"])))
 
                 updated_existing += 1
                 imported += 1
@@ -714,42 +805,51 @@ def _process_unified_dataset_rows(
                 students_to_add.append(models.Student(
                     student_id=sid, name=r["name"], email=email, department=r["dept"],
                     year=r["year"], semester=r["semester"], roll_no=r["roll_no"],
-                    gender=r["gender"], phone=r["phone"], section=r["section"]
+                    gender=r["gender"], phone=r["phone"], section=r["section"],
+                    institution_id=institution_id,
                 ))
                 users_to_add.append(models.User(
-                    email=email, password_hash=default_pass_hash, role="student"
+                    email=email, password_hash=default_pass_hash, role="student",
+                    institution_id=institution_id,
                 ))
                 academics_to_add.append(models.Academic(
+                    institution_id=institution_id,
                     student_id=sid, semester=r["semester"], cgpa=r["cgpa"], sgpa=r["sgpa"],
                     class_rank=r["class_rank"], backlogs=r["backlogs"],
                     internal_avg=r["internal_avg"], external_avg=r["external_avg"]
                 ))
                 attendances_to_add.append(models.Attendance(
+                    institution_id=institution_id,
                     student_id=sid, semester=r["semester"], attendance_percentage=r["att_pct"],
                     classes_attended=r["classes_att"], classes_conducted=r["classes_cond"],
                     low_attendance=r["low_att"]
                 ))
                 skills_to_add.append(models.Skill(
+                    institution_id=institution_id,
                     student_id=sid, coding_score=r["coding_score"], python=r["python_s"],
                     java=r["java_s"], sql=r["sql_s"], machine_learning=r["ml_s"],
                     data_science=r["ds_s"], communication=r["comm_s"]
                 ))
                 portfolios_to_add.append(models.Portfolio(
+                    institution_id=institution_id,
                     student_id=sid, projects=r["projects"], certifications=r["certs"],
                     github_repositories=r["gh_repos"], github_score=r["gh_score"]
                 ))
                 placements_to_add.append(models.Placement(
+                    institution_id=institution_id,
                     student_id=sid, aptitude_score=r["aptitude"], resume_score=r["resume"],
                     communication_score=r["comm_s"], interview_readiness=r["interview"],
                     employability_score=r["emp_score"], placement_probability=r["plc_prob"],
                     placed=r["placed"], package_lpa=r["pkg_lpa"]
                 ))
                 risks_to_add.append(models.RiskPrediction(
+                    institution_id=institution_id,
                     student_id=sid, backlog_risk=r["backlog_risk"], dropout_risk=r["dropout_risk"],
                     attendance_risk=r["att_risk"], placement_risk=r["plc_risk"],
                     overall_risk=r["overall_risk"], ai_suggestion=r["ai_sugg"]
                 ))
                 profiles_to_add.append(models.StudentProfile(
+                    institution_id=institution_id,
                     student_id=sid, profile_json=json.dumps(r["profile_payload"])
                 ))
 
@@ -780,6 +880,7 @@ def _process_unified_dataset_rows(
         "ALL",
         current_user_email,
         "bulk_dataset_extraction" if replace_existing else "bulk_dataset_append",
+        institution_id=institution_id,
         field_changed=f"imported_{imported}_records_added_{newly_added}_updated_{updated_existing}",
     )
 
@@ -790,6 +891,7 @@ def _process_unified_dataset_rows(
         mode=mode_label,
         newly_added=newly_added,
         updated_existing=updated_existing,
+        institution_id=institution_id,
     )
 
     status_str = "completed_with_errors" if errors else "success"
@@ -932,13 +1034,20 @@ async def bulk_import_unified_cohort(
         raise HTTPException(status_code=400, detail="CSV file is empty or has no data rows.")
 
     # Enforce active subscription and profile limit check
-    _check_admin_subscription_access(db, current_user.email, len(rows), is_replace=replace_existing)
+    _check_admin_subscription_access(
+        db,
+        current_user.email,
+        len(rows),
+        is_replace=replace_existing,
+        institution_id=current_user.institution_id,
+    )
 
     return _process_unified_dataset_rows(
         db=db,
         rows=rows,
         current_user_email=current_user.email,
         replace_existing=replace_existing,
+        institution_id=current_user.institution_id,
     )
 
 
@@ -977,6 +1086,7 @@ def sync_benchmark_dataset(
         rows=rows,
         current_user_email=current_user.email,
         replace_existing=replace_existing,
+        institution_id=current_user.institution_id,
     )
 
 
@@ -1006,6 +1116,7 @@ async def bulk_import_students(
         rows=rows,
         current_user_email=current_user.email,
         replace_existing=replace_existing,
+        institution_id=current_user.institution_id,
     )
 
 
@@ -1040,7 +1151,10 @@ async def bulk_import_academics(
                 errors.append(f"Row {i}: Missing student identifier.")
                 continue
 
-            student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == current_user.institution_id,
+                models.Student.student_id == student_id,
+            ).first()
             if not student:
                 errors.append(f"Row {i}: student_id '{student_id}' does not exist in student roster.")
                 continue
@@ -1052,11 +1166,13 @@ async def bulk_import_academics(
 
             existing = db.query(models.Academic).filter(
                 models.Academic.student_id == student_id,
+                models.Academic.institution_id == current_user.institution_id,
                 models.Academic.semester == semester,
             ).first()
 
             if not existing:
                 existing = models.Academic(
+                    institution_id=current_user.institution_id,
                     student_id=student_id,
                     semester=semester,
                     cgpa=cgpa,
@@ -1077,12 +1193,13 @@ async def bulk_import_academics(
                 existing.external_avg = _to_float(_extract_val(row, ["external_avg"]))
 
             db.commit()
-            crud.sync_student_ml_evaluations(db, student_id)
+            crud.sync_student_ml_evaluations(db, student_id, institution_id=current_user.institution_id)
             db.commit()
 
             crud.record_edit_action(
                 db, "academics", student_id, current_user.email,
                 "update",
+                institution_id=current_user.institution_id,
                 field_changed=f"bulk_csv_academic_update_sem_{semester}",
             )
             imported += 1
@@ -1097,6 +1214,7 @@ async def bulk_import_academics(
         mode="append",
         newly_added=0,
         updated_existing=imported,
+        institution_id=current_user.institution_id,
     )
 
     return {
@@ -1140,7 +1258,10 @@ async def bulk_import_attendance(
                 errors.append(f"Row {i}: Missing student identifier.")
                 continue
 
-            student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == current_user.institution_id,
+                models.Student.student_id == student_id,
+            ).first()
             if not student:
                 errors.append(f"Row {i}: student_id '{student_id}' does not exist in student roster.")
                 continue
@@ -1150,11 +1271,13 @@ async def bulk_import_attendance(
 
             existing = db.query(models.Attendance).filter(
                 models.Attendance.student_id == student_id,
+                models.Attendance.institution_id == current_user.institution_id,
                 models.Attendance.semester == semester,
             ).first()
 
             if not existing:
                 existing = models.Attendance(
+                    institution_id=current_user.institution_id,
                     student_id=student_id,
                     semester=semester,
                     attendance_percentage=att_pct,
@@ -1171,12 +1294,13 @@ async def bulk_import_attendance(
                 existing.classes_conducted = _to_int(_extract_val(row, ["classes_conducted"]))
 
             db.commit()
-            crud.sync_student_ml_evaluations(db, student_id)
+            crud.sync_student_ml_evaluations(db, student_id, institution_id=current_user.institution_id)
             db.commit()
 
             crud.record_edit_action(
                 db, "attendance", student_id, current_user.email,
                 "update",
+                institution_id=current_user.institution_id,
                 field_changed=f"bulk_csv_attendance_update_sem_{semester}",
             )
             imported += 1
@@ -1191,6 +1315,7 @@ async def bulk_import_attendance(
         mode="append",
         newly_added=0,
         updated_existing=imported,
+        institution_id=current_user.institution_id,
     )
 
     return {
@@ -1234,14 +1359,23 @@ async def bulk_import_skills(
                 errors.append(f"Row {i}: Missing student identifier.")
                 continue
 
-            student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == current_user.institution_id,
+                models.Student.student_id == student_id,
+            ).first()
             if not student:
                 errors.append(f"Row {i}: student_id '{student_id}' does not exist in student roster.")
                 continue
 
-            existing = db.query(models.Skill).filter(models.Skill.student_id == student_id).first()
+            existing = db.query(models.Skill).filter(
+                models.Skill.student_id == student_id,
+                models.Skill.institution_id == current_user.institution_id,
+            ).first()
             if not existing:
-                existing = models.Skill(student_id=student_id)
+                existing = models.Skill(
+                    institution_id=current_user.institution_id,
+                    student_id=student_id,
+                )
                 db.add(existing)
 
             if _extract_val(row, ["coding_score", "coding"]) is not None:
@@ -1260,12 +1394,13 @@ async def bulk_import_skills(
                 existing.communication = _to_int(_extract_val(row, ["communication", "communication_score"]))
 
             db.commit()
-            crud.sync_student_ml_evaluations(db, student_id)
+            crud.sync_student_ml_evaluations(db, student_id, institution_id=current_user.institution_id)
             db.commit()
 
             crud.record_edit_action(
                 db, "skills", student_id, current_user.email,
                 "update",
+                institution_id=current_user.institution_id,
                 field_changed="bulk_csv_skills_update",
             )
             imported += 1
@@ -1323,14 +1458,23 @@ async def bulk_import_placement(
                 errors.append(f"Row {i}: Missing student identifier.")
                 continue
 
-            student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == current_user.institution_id,
+                models.Student.student_id == student_id,
+            ).first()
             if not student:
                 errors.append(f"Row {i}: student_id '{student_id}' does not exist in student roster.")
                 continue
 
-            existing = db.query(models.Placement).filter(models.Placement.student_id == student_id).first()
+            existing = db.query(models.Placement).filter(
+                models.Placement.student_id == student_id,
+                models.Placement.institution_id == current_user.institution_id,
+            ).first()
             if not existing:
-                existing = models.Placement(student_id=student_id)
+                existing = models.Placement(
+                    institution_id=current_user.institution_id,
+                    student_id=student_id,
+                )
                 db.add(existing)
 
             if _extract_val(row, ["aptitude_score", "aptitude"]) is not None:
@@ -1348,12 +1492,13 @@ async def bulk_import_placement(
                 existing.placed = placed_str in ("1", "true", "yes")
 
             db.commit()
-            crud.sync_student_ml_evaluations(db, student_id)
+            crud.sync_student_ml_evaluations(db, student_id, institution_id=current_user.institution_id)
             db.commit()
 
             crud.record_edit_action(
                 db, "placement", student_id, current_user.email,
                 "update",
+                institution_id=current_user.institution_id,
                 field_changed="bulk_csv_placement_update",
             )
             imported += 1
@@ -1411,14 +1556,23 @@ async def bulk_import_portfolio(
                 errors.append(f"Row {i}: Missing student identifier.")
                 continue
 
-            student = db.query(models.Student).filter(models.Student.student_id == student_id).first()
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == current_user.institution_id,
+                models.Student.student_id == student_id,
+            ).first()
             if not student:
                 errors.append(f"Row {i}: student_id '{student_id}' does not exist in student roster.")
                 continue
 
-            existing = db.query(models.Portfolio).filter(models.Portfolio.student_id == student_id).first()
+            existing = db.query(models.Portfolio).filter(
+                models.Portfolio.student_id == student_id,
+                models.Portfolio.institution_id == current_user.institution_id,
+            ).first()
             if not existing:
-                existing = models.Portfolio(student_id=student_id)
+                existing = models.Portfolio(
+                    institution_id=current_user.institution_id,
+                    student_id=student_id,
+                )
                 db.add(existing)
 
             if _extract_val(row, ["projects", "project_count"]) is not None:
@@ -1431,12 +1585,13 @@ async def bulk_import_portfolio(
                 existing.github_repositories = _to_int(_extract_val(row, ["github_repositories", "github_repos"]))
 
             db.commit()
-            crud.sync_student_ml_evaluations(db, student_id)
+            crud.sync_student_ml_evaluations(db, student_id, institution_id=current_user.institution_id)
             db.commit()
 
             crud.record_edit_action(
                 db, "portfolio", student_id, current_user.email,
                 "update",
+                institution_id=current_user.institution_id,
                 field_changed="bulk_csv_portfolio_update",
             )
             imported += 1
@@ -1475,7 +1630,9 @@ def recalculate_system_analytics(
     employability scoring, and system-wide institutional cohort analytics
     across all student records currently in the active database.
     """
-    students = db.query(models.Student).all()
+    students = db.query(models.Student).filter(
+        models.Student.institution_id == current_user.institution_id
+    ).all()
     if not students:
         raise HTTPException(status_code=400, detail="Database contains no student records to analyze.")
 
@@ -1486,6 +1643,7 @@ def recalculate_system_analytics(
         mode="refresh",
         newly_added=0,
         updated_existing=len(students),
+        institution_id=current_user.institution_id,
     )
 
     return {
@@ -1814,7 +1972,13 @@ async def detect_and_validate_import(
 
     # Enforce active subscription and profile limit check on validation
     if clean_type in ("unified", "students"):
-        _check_admin_subscription_access(db, current_user.email, len(rows), is_replace=False)
+        _check_admin_subscription_access(
+            db,
+            current_user.email,
+            len(rows),
+            is_replace=False,
+            institution_id=current_user.institution_id,
+        )
 
     detected_cols = list(rows[0].keys())
     mappings = _detect_column_mappings(detected_cols, clean_type)
@@ -1870,7 +2034,13 @@ async def execute_import_workflow(
 
     # Enforce active subscription and profile limit check on execution
     if clean_type in ("unified", "students"):
-        _check_admin_subscription_access(db, current_user.email, len(rows), is_replace=(clean_mode == "replace"))
+        _check_admin_subscription_access(
+            db,
+            current_user.email,
+            len(rows),
+            is_replace=(clean_mode == "replace"),
+            institution_id=current_user.institution_id,
+        )
 
     # Parse column mappings if supplied
     detected_cols = list(rows[0].keys())
@@ -1904,6 +2074,7 @@ async def execute_import_workflow(
                 rows=rows,
                 current_user_email=current_user.email,
                 replace_existing=replace_bool,
+                institution_id=current_user.institution_id,
             )
             inserted = res.get("imported", len(rows))
             updated = res.get("analysis_report", {}).get("updated_existing", 0)
@@ -1913,6 +2084,7 @@ async def execute_import_workflow(
                 db=db,
                 import_batch_id=import_batch_id,
                 admin_email=current_user.email,
+                institution_id=current_user.institution_id,
                 dataset_type=clean_type,
                 import_mode=clean_mode,
                 file_name=file_name,
@@ -1939,8 +2111,14 @@ async def execute_import_workflow(
             }
 
         elif clean_type == "students":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
-            seed_password = os.getenv("FORGR_SEED_PASSWORD", "demo123")
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(
+                models.Student.institution_id == current_user.institution_id
+            ).all()}
+            seed_password = os.getenv("FORGR_SEED_PASSWORD")
+            if not seed_password:
+                if os.getenv("FORGR_ENV", "development").lower() == "production":
+                    raise RuntimeError("FORGR_SEED_PASSWORD must be configured in production.")
+                seed_password = "forgr-test-password"
             default_pass_hash = hash_password(seed_password)
 
             for i, raw_row in enumerate(rows, start=2):
@@ -1970,7 +2148,10 @@ async def execute_import_workflow(
                 section = str(row.get("section") or "A").strip()[:5]
 
                 if exists:
-                    s_obj = db.query(models.Student).filter(models.Student.student_id == sid).first()
+                    s_obj = db.query(models.Student).filter(
+                        models.Student.institution_id == current_user.institution_id,
+                        models.Student.student_id == sid,
+                    ).first()
                     if s_obj:
                         s_obj.name = name
                         s_obj.email = email
@@ -1994,18 +2175,23 @@ async def execute_import_workflow(
                         gender=gender,
                         phone=phone,
                         section=section,
+                        institution_id=current_user.institution_id,
                     )
                     db.add(new_student)
                     db.flush()
 
                     # Provision student user login
-                    existing_user = db.query(models.User).filter(models.User.email == email).first()
+                    existing_user = db.query(models.User).filter(
+                        models.User.institution_id == current_user.institution_id,
+                        models.User.email == email,
+                    ).first()
                     if not existing_user:
                         user_obj = models.User(
                             email=email,
                             password_hash=default_pass_hash,
                             role=models.UserRole.STUDENT,
                             linked_profile_id=new_student.id,
+                            institution_id=current_user.institution_id,
                         )
                         db.add(user_obj)
                     existing_sids.add(sid)
@@ -2016,7 +2202,9 @@ async def execute_import_workflow(
             db.commit()
 
         elif clean_type == "academics":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(
+                models.Student.institution_id == current_user.institution_id
+            ).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2030,7 +2218,11 @@ async def execute_import_workflow(
                 sgpa = _to_float(row.get("sgpa"), default=cgpa)
                 backlogs = max(0, _to_int(row.get("backlogs"), default=0))
 
-                rec = db.query(models.Academic).filter(models.Academic.student_id == sid, models.Academic.semester == sem).first()
+                rec = db.query(models.Academic).filter(
+                    models.Academic.student_id == sid,
+                    models.Academic.institution_id == current_user.institution_id,
+                    models.Academic.semester == sem,
+                ).first()
                 if rec:
                     if clean_mode == "create":
                         skipped += 1
@@ -2043,16 +2235,16 @@ async def execute_import_workflow(
                     if clean_mode == "update":
                         skipped += 1
                         continue
-                    new_rec = models.Academic(student_id=sid, semester=sem, cgpa=cgpa, sgpa=sgpa, backlogs=backlogs)
+                    new_rec = models.Academic(institution_id=current_user.institution_id, student_id=sid, semester=sem, cgpa=cgpa, sgpa=sgpa, backlogs=backlogs)
                     db.add(new_rec)
                     inserted += 1
 
                 db.commit()
-                crud.sync_student_ml_evaluations(db, sid)
+                crud.sync_student_ml_evaluations(db, sid, institution_id=current_user.institution_id)
                 processed_sids.append(sid)
 
         elif clean_type == "attendance":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(models.Student.institution_id == current_user.institution_id).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2066,7 +2258,11 @@ async def execute_import_workflow(
                 att_cnt = _to_int(row.get("classes_attended"), default=120)
                 cond_cnt = _to_int(row.get("classes_conducted"), default=150)
 
-                rec = db.query(models.Attendance).filter(models.Attendance.student_id == sid, models.Attendance.semester == sem).first()
+                rec = db.query(models.Attendance).filter(
+                    models.Attendance.student_id == sid,
+                    models.Attendance.institution_id == current_user.institution_id,
+                    models.Attendance.semester == sem,
+                ).first()
                 if rec:
                     if clean_mode == "create":
                         skipped += 1
@@ -2081,6 +2277,7 @@ async def execute_import_workflow(
                         skipped += 1
                         continue
                     new_rec = models.Attendance(
+                        institution_id=current_user.institution_id,
                         student_id=sid,
                         semester=sem,
                         attendance_percentage=att_pct,
@@ -2092,11 +2289,11 @@ async def execute_import_workflow(
                     inserted += 1
 
                 db.commit()
-                crud.sync_student_ml_evaluations(db, sid)
+                crud.sync_student_ml_evaluations(db, sid, institution_id=current_user.institution_id)
                 processed_sids.append(sid)
 
         elif clean_type == "skills":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(models.Student.institution_id == current_user.institution_id).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2105,7 +2302,10 @@ async def execute_import_workflow(
                     errors.append({"row": i, "student_id": sid or "N/A", "error": "Unknown student ID."})
                     continue
 
-                rec = db.query(models.Skill).filter(models.Skill.student_id == sid).first()
+                rec = db.query(models.Skill).filter(
+                    models.Skill.student_id == sid,
+                    models.Skill.institution_id == current_user.institution_id,
+                ).first()
                 if rec:
                     if clean_mode == "create":
                         skipped += 1
@@ -2123,6 +2323,7 @@ async def execute_import_workflow(
                         skipped += 1
                         continue
                     new_rec = models.Skill(
+                        institution_id=current_user.institution_id,
                         student_id=sid,
                         coding_score=_to_int(row.get("coding_score"), default=150),
                         python=_to_int(row.get("python"), default=70),
@@ -2136,11 +2337,11 @@ async def execute_import_workflow(
                     inserted += 1
 
                 db.commit()
-                crud.sync_student_ml_evaluations(db, sid)
+                crud.sync_student_ml_evaluations(db, sid, institution_id=current_user.institution_id)
                 processed_sids.append(sid)
 
         elif clean_type == "placement":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(models.Student.institution_id == current_user.institution_id).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2149,7 +2350,10 @@ async def execute_import_workflow(
                     errors.append({"row": i, "student_id": sid or "N/A", "error": "Unknown student ID."})
                     continue
 
-                rec = db.query(models.Placement).filter(models.Placement.student_id == sid).first()
+                rec = db.query(models.Placement).filter(
+                    models.Placement.student_id == sid,
+                    models.Placement.institution_id == current_user.institution_id,
+                ).first()
                 apt = _to_int(row.get("aptitude_score"), default=75)
                 res_sc = _to_int(row.get("resume_score"), default=70)
                 comm_sc = _to_int(row.get("communication_score"), default=75)
@@ -2182,6 +2386,7 @@ async def execute_import_workflow(
                         skipped += 1
                         continue
                     new_rec = models.Placement(
+                        institution_id=current_user.institution_id,
                         student_id=sid,
                         aptitude_score=apt,
                         resume_score=res_sc,
@@ -2199,7 +2404,7 @@ async def execute_import_workflow(
                 processed_sids.append(sid)
 
         elif clean_type == "portfolio":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(models.Student.institution_id == current_user.institution_id).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2208,7 +2413,10 @@ async def execute_import_workflow(
                     errors.append({"row": i, "student_id": sid or "N/A", "error": "Unknown student ID."})
                     continue
 
-                rec = db.query(models.Portfolio).filter(models.Portfolio.student_id == sid).first()
+                rec = db.query(models.Portfolio).filter(
+                    models.Portfolio.student_id == sid,
+                    models.Portfolio.institution_id == current_user.institution_id,
+                ).first()
                 if rec:
                     if clean_mode == "create":
                         skipped += 1
@@ -2223,6 +2431,7 @@ async def execute_import_workflow(
                         skipped += 1
                         continue
                     new_rec = models.Portfolio(
+                        institution_id=current_user.institution_id,
                         student_id=sid,
                         projects=_to_int(row.get("projects"), default=1),
                         certifications=_to_int(row.get("certifications"), default=1),
@@ -2236,7 +2445,7 @@ async def execute_import_workflow(
                 processed_sids.append(sid)
 
         elif clean_type == "risk":
-            existing_sids = {s.student_id for s in db.query(models.Student.student_id).all()}
+            existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(models.Student.institution_id == current_user.institution_id).all()}
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
                 sid = _clean_sid(row.get("student_id"))
@@ -2251,7 +2460,10 @@ async def execute_import_workflow(
                 ov_risk = str(row.get("overall_risk") or "Low").strip()
                 sugg = str(row.get("ai_suggestion") or "").strip() or None
 
-                rec = db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == sid).first()
+                rec = db.query(models.RiskPrediction).filter(
+                    models.RiskPrediction.student_id == sid,
+                    models.RiskPrediction.institution_id == current_user.institution_id,
+                ).first()
                 if rec:
                     if clean_mode == "create":
                         skipped += 1
@@ -2268,6 +2480,7 @@ async def execute_import_workflow(
                         skipped += 1
                         continue
                     new_rec = models.RiskPrediction(
+                        institution_id=current_user.institution_id,
                         student_id=sid,
                         backlog_risk=bk_risk,
                         attendance_risk=att_risk,
@@ -2290,6 +2503,7 @@ async def execute_import_workflow(
             student_id=None,
             user_email=current_user.email,
             action="import",
+            institution_id=current_user.institution_id,
             field_changed=f"bulk_import_{clean_type}_{clean_mode}",
             old_value=f"mode: {clean_mode}",
             new_value=f"inserted: {inserted}, updated: {updated}, skipped: {skipped}, failed: {failed}",
@@ -2301,6 +2515,7 @@ async def execute_import_workflow(
             mode=clean_mode,
             newly_added=inserted,
             updated_existing=updated,
+            institution_id=current_user.institution_id,
         )
 
         status_result = "Completed" if failed == 0 else "Completed with warnings"
@@ -2308,6 +2523,7 @@ async def execute_import_workflow(
             db=db,
             import_batch_id=import_batch_id,
             admin_email=current_user.email,
+            institution_id=current_user.institution_id,
             dataset_type=clean_type,
             import_mode=clean_mode,
             file_name=file_name,
@@ -2340,6 +2556,7 @@ async def execute_import_workflow(
             db=db,
             import_batch_id=import_batch_id,
             admin_email=current_user.email,
+            institution_id=current_user.institution_id,
             dataset_type=clean_type,
             import_mode=clean_mode,
             file_name=file_name,
@@ -2361,20 +2578,28 @@ def list_import_history(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] List historical bulk imports with counts and statuses."""
-    return crud.get_import_history(db, limit=limit, offset=offset)
+    return crud.get_import_history(
+        db,
+        institution_id=current_user.institution_id,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/history/{batch_id}/errors")
 def get_import_batch_errors(
     batch_id: str,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] Retrieve structured error JSON for a specific import batch."""
-    record = db.query(models.ImportHistory).filter(models.ImportHistory.import_batch_id == batch_id).first()
+    record = db.query(models.ImportHistory).filter(
+        models.ImportHistory.import_batch_id == batch_id,
+        models.ImportHistory.institution_id == current_user.institution_id,
+    ).first()
     if not record:
         raise HTTPException(status_code=404, detail="Import batch record not found.")
     try:
@@ -2394,10 +2619,13 @@ def get_import_batch_errors(
 def download_import_error_report(
     batch_id: str,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] Download CSV error report for an import batch."""
-    record = db.query(models.ImportHistory).filter(models.ImportHistory.import_batch_id == batch_id).first()
+    record = db.query(models.ImportHistory).filter(
+        models.ImportHistory.import_batch_id == batch_id,
+        models.ImportHistory.institution_id == current_user.institution_id,
+    ).first()
     if not record:
         raise HTTPException(status_code=404, detail="Import batch record not found.")
 

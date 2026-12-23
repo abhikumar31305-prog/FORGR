@@ -28,6 +28,7 @@ def log_audit_event(
     actor_role: Optional[str],
     action_type: str,
     resource_type: str,
+    institution_id: int = 1,
     resource_id: Optional[str] = None,
     details: Optional[dict[str, Any]] = None,
     ip_address: Optional[str] = None,
@@ -42,6 +43,7 @@ def log_audit_event(
                    'portfolio', 'risk_prediction', 'model_registry', 'consent', etc.
     """
     entry = models.AuditLog(
+        institution_id=institution_id,
         actor_email=actor_email,
         actor_role=actor_role,
         action_type=action_type,

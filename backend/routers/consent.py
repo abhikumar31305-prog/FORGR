@@ -102,6 +102,7 @@ def grant_consent(
     log_audit_event(
         db=db,
         actor_email=current_user.email,
+        institution_id=current_user.institution_id,
         actor_role=current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
         action_type="consent_change",
         resource_type="consent",
@@ -146,6 +147,7 @@ def revoke_consent(
     log_audit_event(
         db=db,
         actor_email=current_user.email,
+        institution_id=current_user.institution_id,
         actor_role=current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
         action_type="consent_change",
         resource_type="consent",
@@ -164,7 +166,7 @@ def admin_consent_report(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("admin")),
+    current_user: models.User = Depends(require_role("admin")),
 ):
     """[ADMIN ONLY] Overview of consent status across all users."""
     from sqlalchemy import func as sa_func
@@ -178,6 +180,8 @@ def admin_consent_report(
                 sa_func.cast(models.ConsentRecord.granted, models.Integer)
             ).label("granted_count"),
         )
+        .join(models.User, models.User.id == models.ConsentRecord.user_id)
+        .filter(models.User.institution_id == current_user.institution_id)
         .group_by(models.ConsentRecord.consent_type)
         .all()
     )
@@ -185,6 +189,8 @@ def admin_consent_report(
     # Recent consent records
     recent = (
         db.query(models.ConsentRecord)
+        .join(models.User, models.User.id == models.ConsentRecord.user_id)
+        .filter(models.User.institution_id == current_user.institution_id)
         .order_by(models.ConsentRecord.id.desc())
         .offset(offset)
         .limit(limit)

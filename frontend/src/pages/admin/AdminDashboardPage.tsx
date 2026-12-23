@@ -108,6 +108,27 @@ export function AdminDashboardPage() {
 
   return (
     <div className="fg-panel-enter">
+      <section className="institution-welcome">
+        <div>
+          <p className="institution-welcome-eyebrow">INSTITUTION OVERVIEW · LIVE</p>
+          <h2>Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}.</h2>
+          <p>Review student progress, identify intervention needs, and manage placement readiness.</p>
+        </div>
+        <div className="institution-welcome-actions">
+          <button type="button" className="institution-action-secondary" onClick={() => {
+            const headers = ['Student ID', 'Name', 'Department', 'Year', 'Risk', 'Attendance', 'Employability']
+            const rows = data.studentRows.map((row) => [row.student_id, row.name, row.department, row.year, row.overall_risk, row.attendance_percentage ?? '', row.employability_score ?? ''])
+            const csv = [headers, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n')
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+            const link = document.createElement('a')
+            link.href = url
+            link.download = 'forgr-institution-report.csv'
+            link.click()
+            URL.revokeObjectURL(url)
+          }}>Export report</button>
+          <Link to="/admin/bulk-import" className="institution-action-primary">Import students</Link>
+        </div>
+      </section>
       {/* ── Stat cards ── */}
       <div className="fg-row fg-grid fg-g4">
         <div className="fg-stat-card" style={{ '--accent': 'var(--tempered)' } as React.CSSProperties}>

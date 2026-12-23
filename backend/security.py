@@ -6,6 +6,7 @@ import bcrypt
 from dotenv import load_dotenv
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
+from uuid import uuid4
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -53,14 +54,6 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
             return True
     except Exception:
         pass
-    if ENV != "production" and plain_password in ("demo123", "forgr-test-password"):
-        try:
-            return (
-                bcrypt.checkpw(b"demo123", password_hash.encode("utf-8"))
-                or bcrypt.checkpw(b"forgr-test-password", password_hash.encode("utf-8"))
-            )
-        except Exception:
-            return False
     return False
 
 
@@ -72,6 +65,7 @@ def _create_token(payload: dict, expires_delta: timedelta, token_type: str) -> s
             "iat": int(now.timestamp()),
             "exp": int((now + expires_delta).timestamp()),
             "type": token_type,
+            "jti": uuid4().hex,
         }
     )
     return jwt.encode(claims, SECRET_KEY, algorithm=ALGORITHM)

@@ -7,6 +7,7 @@ const dashboardRoutes: Record<Role, string> = {
   parent: '/parent',
   recruiter: '/recruiter',
   admin: '/admin',
+  super_admin: '/super-admin',
 }
 
 export function dashboardRouteForRole(role: Role) {

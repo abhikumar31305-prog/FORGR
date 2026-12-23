@@ -54,10 +54,10 @@ def get_student_backlog_risk(
     and predict Student Risk Category.
     """
     try:
-        academics = crud.get_student_academics(db, student_id)
-        attendance_rows = crud.get_student_attendance(db, student_id)
-        skills_row = crud.get_student_skills(db, student_id)
-        portfolio_row = crud.get_student_portfolio(db, student_id)
+        academics = crud.get_student_academics(db, student_id, institution_id=current_user.institution_id)
+        attendance_rows = crud.get_student_attendance(db, student_id, institution_id=current_user.institution_id)
+        skills_row = crud.get_student_skills(db, student_id, institution_id=current_user.institution_id)
+        portfolio_row = crud.get_student_portfolio(db, student_id, institution_id=current_user.institution_id)
 
         latest_cgpa = academics[-1].cgpa if academics else 7.5
         latest_backlogs = academics[-1].backlogs if academics else 0
@@ -77,7 +77,11 @@ def get_student_backlog_risk(
             python=python_skill,
             communication=comm_skill,
         )
-        student_obj = crud.get_student_by_identifier(db, student_id)
+        student_obj = crud.get_student_by_identifier(
+            db,
+            student_id,
+            institution_id=current_user.institution_id,
+        )
         res["student_id"] = student_id
         res["student_name"] = student_obj.name if student_obj else f"Student_{student_id}"
         return res
@@ -95,7 +99,7 @@ class GuidanceRequest(BaseModel):
 def generate_ai_guidance(
     payload: GuidanceRequest,
     db: Session = Depends(get_db),
-    _: models.User = Depends(require_role("student", "faculty", "placement_cell", "parent", "admin")),
+    current_user: models.User = Depends(require_role("student", "faculty", "placement_cell", "parent", "admin")),
 ):
     """
     Generate on-demand, targeted prescriptive AI guidance roadmap based on student's current ML risk factors.
@@ -103,19 +107,37 @@ def generate_ai_guidance(
     sid = str(payload.student_id or "1001").strip()
     try:
         student = db.query(models.Student).filter(
-            (models.Student.student_id == sid) |
-            (models.Student.email.ilike(sid)) |
-            (models.Student.roll_no.ilike(sid))
+            models.Student.institution_id == current_user.institution_id,
+            (
+                (models.Student.student_id == sid)
+                | (models.Student.email.ilike(sid))
+                | (models.Student.roll_no.ilike(sid))
+            ),
         ).first()
 
         target_sid = student.student_id if student else sid
         target_name = student.name if student else f"Student_{target_sid}"
 
-        academics = db.query(models.Academic).filter(models.Academic.student_id == target_sid).order_by(models.Academic.semester).all()
-        attendance = db.query(models.Attendance).filter(models.Attendance.student_id == target_sid).order_by(models.Attendance.semester).all()
-        skills = db.query(models.Skill).filter(models.Skill.student_id == target_sid).first()
-        placement = db.query(models.Placement).filter(models.Placement.student_id == target_sid).first()
-        risk = db.query(models.RiskPrediction).filter(models.RiskPrediction.student_id == target_sid).first()
+        academics = db.query(models.Academic).filter(
+            models.Academic.student_id == target_sid,
+            models.Academic.institution_id == current_user.institution_id,
+        ).order_by(models.Academic.semester).all()
+        attendance = db.query(models.Attendance).filter(
+            models.Attendance.student_id == target_sid,
+            models.Attendance.institution_id == current_user.institution_id,
+        ).order_by(models.Attendance.semester).all()
+        skills = db.query(models.Skill).filter(
+            models.Skill.student_id == target_sid,
+            models.Skill.institution_id == current_user.institution_id,
+        ).first()
+        placement = db.query(models.Placement).filter(
+            models.Placement.student_id == target_sid,
+            models.Placement.institution_id == current_user.institution_id,
+        ).first()
+        risk = db.query(models.RiskPrediction).filter(
+            models.RiskPrediction.student_id == target_sid,
+            models.RiskPrediction.institution_id == current_user.institution_id,
+        ).first()
 
         cgpa = academics[-1].cgpa if academics else 7.0
         backlogs = academics[-1].backlogs if academics else 0

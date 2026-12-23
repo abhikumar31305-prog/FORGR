@@ -1,4 +1,11 @@
-export type Role = 'student' | 'faculty' | 'placement_cell' | 'parent' | 'recruiter' | 'admin'
+export type Role =
+  | 'student'
+  | 'faculty'
+  | 'placement_cell'
+  | 'parent'
+  | 'recruiter'
+  | 'admin'
+  | 'super_admin'
 
 export interface UserSession {
   id: number

@@ -36,3 +36,7 @@ export async function changePasswordApi(currentPassword: string, newPassword: st
     }),
   }, true)
 }
+
+export async function logoutWithBackend(): Promise<{ message: string }> {
+  return apiRequest<{ message: string }>('/auth/logout', { method: 'POST' }, true)
+}

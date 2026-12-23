@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { UserSession } from '../types/auth'
-import { loginWithBackend } from '../services/authApi'
+import { loginWithBackend, logoutWithBackend } from '../services/authApi'
 import { setAccessToken, setUnauthorizedHandler } from '../api/client'
 import { isJwtExpired } from '../utils/jwt'
 import { AuthContext } from './auth-context'
@@ -63,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(() => {
+    void logoutWithBackend().catch(() => undefined)
     try {
       sessionStorage.removeItem(SESSION_STORAGE_KEY)
     } catch {

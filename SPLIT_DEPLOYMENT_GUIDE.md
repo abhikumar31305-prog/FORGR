@@ -76,8 +76,10 @@ To allow secure browser communication between Vercel and Render:
 ## Step 5: Log in to your Live Deployment
 
 1. Visit your live Vercel frontend URL: `https://your-app-name.vercel.app`
-2. Log in with the Administrator account:
-   - **Email**: `admin@forgr.app`
-   - **Password**: Check the auto-generated `FORGR_SEED_PASSWORD` in your Render Environment dashboard (or use `demo123` if simulation mode is active).
+2. On a fresh production database, sign in to the platform bootstrap account:
+   - **Email**: `superadmin@forgr.app`
+   - **Password**: the private `FORGR_SEED_PASSWORD` configured in Render.
+   Use it only for initial setup, then invite an institution administrator. Existing
+   databases are not reset by seeding. See [`docs/ACCOUNT_ACCESS.md`](docs/ACCOUNT_ACCESS.md).
 3. Check API status anytime at: `https://forgr-backend-xxxx.onrender.com/health`
 4. Interactive Swagger documentation is available at: `https://forgr-backend-xxxx.onrender.com/docs`

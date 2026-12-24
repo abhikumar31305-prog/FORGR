@@ -25,6 +25,10 @@ services:
           property: connectionString
       - key: FORGR_CORS_ORIGINS
         value: "https://forgrmvpfrontend.vercel.app"
+      - key: FORGR_FRONTEND_URL
+        value: "https://forgrmvpfrontend.vercel.app"
+      - key: FORGR_NOTIFICATION_PROVIDER
+        value: "smtp"
       - key: FORGR_ALLOWED_HOSTS
         value: "forgr-backend-06sp.onrender.com"
 

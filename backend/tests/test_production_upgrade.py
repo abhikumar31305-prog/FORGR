@@ -63,22 +63,43 @@ class TestProductionUpgrade(unittest.TestCase):
         """Verify Student A cannot access Student B's profile or dashboard."""
         db = SessionLocal()
         students = db.query(models.Student).limit(2).all()
+        for student in students:
+            if crud.get_user_by_email(db, student.email) is None:
+                db.add(
+                    models.User(
+                        email=student.email,
+                        password_hash=crud.hash_password(TEST_PASSWORD),
+                        role="student",
+                        linked_profile_id=student.id,
+                        institution_id=student.institution_id,
+                    )
+                )
+        student_data = [
+            {
+                "email": student.email,
+                "student_id": student.student_id,
+                "institution_id": student.institution_id,
+                "id": student.id,
+            }
+            for student in students
+        ]
+        db.commit()
         db.close()
-        if len(students) >= 2:
-            s1 = students[0]
-            s2 = students[1]
-            token_s1, _ = self._login(s1.email, "student")
+        if len(student_data) >= 2:
+            s1 = student_data[0]
+            s2 = student_data[1]
+            token_s1, _ = self._login(s1["email"], "student")
             
             # S1 accessing S1's profile: Allowed
-            res_own = self.client.get(f"/students/{s1.student_id}/profile", headers={"Authorization": f"Bearer {token_s1}"})
+            res_own = self.client.get(f"/students/{s1['student_id']}/profile", headers={"Authorization": f"Bearer {token_s1}"})
             self.assertEqual(res_own.status_code, 200)
 
             # S1 accessing S2's profile: FORBIDDEN (IDOR prevented)
-            res_other = self.client.get(f"/students/{s2.student_id}/profile", headers={"Authorization": f"Bearer {token_s1}"})
+            res_other = self.client.get(f"/students/{s2['student_id']}/profile", headers={"Authorization": f"Bearer {token_s1}"})
             self.assertEqual(res_other.status_code, 403)
 
             # S1 accessing S2's dashboard: FORBIDDEN
-            res_dash = self.client.get(f"/dashboard/student/{s2.student_id}", headers={"Authorization": f"Bearer {token_s1}"})
+            res_dash = self.client.get(f"/dashboard/student/{s2['student_id']}", headers={"Authorization": f"Bearer {token_s1}"})
             self.assertEqual(res_dash.status_code, 403)
 
     def test_04_master_bulk_import_admin_only_governance(self):

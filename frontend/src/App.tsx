@@ -11,6 +11,12 @@ const LandingPage = lazy(() =>
 const LoginPage = lazy(() =>
   import('./pages/LoginPage').then((module) => ({ default: module.LoginPage })),
 )
+const PasswordResetPage = lazy(() =>
+  import('./pages/PasswordResetPage').then((module) => ({ default: module.PasswordResetPage })),
+)
+const InvitationAcceptancePage = lazy(() =>
+  import('./pages/InvitationAcceptancePage').then((module) => ({ default: module.InvitationAcceptancePage })),
+)
 const UnauthorizedPage = lazy(() =>
   import('./pages/UnauthorizedPage').then((module) => ({ default: module.UnauthorizedPage })),
 )
@@ -111,6 +117,8 @@ function App() {
         <Route path="/landing" element={<LandingPage />} />
         <Route path="/dashboard" element={<HomeRedirect />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/password-reset" element={<PasswordResetPage />} />
+        <Route path="/invite/accept" element={<InvitationAcceptancePage />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
         {/* Canonical Role Routes */}

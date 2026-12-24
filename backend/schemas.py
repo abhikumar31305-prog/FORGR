@@ -54,7 +54,9 @@ class StudentResponse(BaseModel):
 
 class AdminStudentCreateResponse(BaseModel):
     student: StudentResponse
-    temporary_password: str
+    temporary_password: Optional[str] = None
+    activation_sent: bool
+    activation_message: str
 
 
 # ── Auth ─────────────────────────────────────────────────────────────
@@ -66,7 +68,7 @@ class LoginRequest(BaseModel):
 
 class RegisterRequest(BaseModel):
     email: str
-    password: str
+    password: str = Field(min_length=8, max_length=128)
     role: Role
     linked_profile_id: Optional[int] = None
 
@@ -86,7 +88,7 @@ class EmailVerificationConfirm(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=6, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ChangePasswordResponse(BaseModel):

@@ -13,8 +13,10 @@ import io
 import json
 import os
 import re
+import secrets
 import uuid
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +29,7 @@ import models
 import schemas
 from auth import get_db, require_role
 from security import hash_password
+from notifications import NotificationDeliveryError, account_action_url, send_notification
 
 router = APIRouter(prefix="/api/bulk-import", tags=["Bulk Import"])
 
@@ -60,6 +63,28 @@ def _to_int(val: Any, default: int = 0) -> int:
         return int(round(float(s)))
     except (ValueError, TypeError):
         return default
+
+
+def _deliver_student_invitations(
+    db: Session,
+    pending: list[tuple[models.InstitutionInvitation, str]],
+) -> list[str]:
+    failed_emails = []
+    for invitation, raw_token in pending:
+        try:
+            invitation_url = account_action_url("/invite/accept", raw_token)
+            send_notification(
+                invitation.email,
+                "Activate your FORGR student account",
+                "Your student account is ready. Set your password using this one-time link "
+                f"within seven days:\n\n{invitation_url}\n",
+            )
+        except NotificationDeliveryError:
+            invitation.used_at = datetime.now(timezone.utc)
+            failed_emails.append(invitation.email)
+    if pending:
+        db.commit()
+    return failed_emails
 
 
 def _normalize_row_keys(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -296,6 +321,7 @@ def _process_unified_dataset_rows(
     db: Session,
     rows: List[dict],
     current_user_email: str,
+    invited_by_user_id: int,
     replace_existing: bool = True,
     institution_id: int = 1,
 ) -> Dict[str, Any]:
@@ -313,12 +339,6 @@ def _process_unified_dataset_rows(
         existing_student_ids = {str(s.student_id) for s in db.query(models.Student.student_id).filter(models.Student.institution_id == institution_id).all()}
         existing_user_emails = {u.email.lower() for u in db.query(models.User.email).filter(models.User.institution_id == institution_id).all()}
 
-    seed_password = os.getenv("FORGR_SEED_PASSWORD")
-    if not seed_password:
-        if os.getenv("FORGR_ENV", "development").lower() == "production":
-            raise RuntimeError("FORGR_SEED_PASSWORD must be configured in production.")
-        seed_password = "forgr-test-password"
-    default_pass_hash = hash_password(seed_password)
     imported = 0
     newly_added = 0
     updated_existing = 0
@@ -552,6 +572,7 @@ def _process_unified_dataset_rows(
     chunk_size = 250
     for c_start in range(0, len(parsed_rows), chunk_size):
         chunk = parsed_rows[c_start : c_start + chunk_size]
+        pending_activation_emails: list[tuple[models.InstitutionInvitation, str]] = []
 
         existing_in_chunk = [r for r in chunk if r["student_id"] in existing_student_ids]
         new_in_chunk = [r for r in chunk if r["student_id"] not in existing_student_ids]
@@ -721,7 +742,6 @@ def _process_unified_dataset_rows(
         # 2. Process New Students (Inserts)
         if new_in_chunk:
             students_to_add = []
-            users_to_add = []
             academics_to_add = []
             attendances_to_add = []
             skills_to_add = []
@@ -744,10 +764,17 @@ def _process_unified_dataset_rows(
                     gender=r["gender"], phone=r["phone"], section=r["section"],
                     institution_id=institution_id,
                 ))
-                users_to_add.append(models.User(
-                    email=email, password_hash=default_pass_hash, role="student",
-                    institution_id=institution_id,
-                ))
+                existing_user = crud.get_user_by_email(db, email)
+                if existing_user is None:
+                    invitation, raw_token = crud.create_institution_invitation(
+                        db, institution_id, email, "student", invited_by_user_id
+                    )
+                    pending_activation_emails.append((invitation, raw_token))
+                else:
+                    errors.append(
+                        f"Student {sid}: an account already exists for {email}; "
+                        "no activation invitation was created."
+                    )
                 academics_to_add.append(models.Academic(
                     institution_id=institution_id,
                     student_id=sid, semester=r["semester"], cgpa=r["cgpa"], sgpa=r["sgpa"],
@@ -795,7 +822,6 @@ def _process_unified_dataset_rows(
 
             if students_to_add:
                 db.bulk_save_objects(students_to_add)
-                db.bulk_save_objects(users_to_add)
                 db.bulk_save_objects(academics_to_add)
                 db.bulk_save_objects(attendances_to_add)
                 db.bulk_save_objects(skills_to_add)
@@ -806,6 +832,11 @@ def _process_unified_dataset_rows(
 
         try:
             db.commit()
+            failed_invites = _deliver_student_invitations(db, pending_activation_emails)
+            errors.extend(
+                f"Activation email could not be delivered to {email}; issue a new invitation after email is configured."
+                for email in failed_invites
+            )
         except Exception as exc:
             db.rollback()
             errors.append(f"Chunk starting at index {c_start}: {str(exc)}")
@@ -973,6 +1004,7 @@ async def bulk_import_unified_cohort(
         db=db,
         rows=rows,
         current_user_email=current_user.email,
+        invited_by_user_id=current_user.id,
         replace_existing=replace_existing,
         institution_id=current_user.institution_id,
     )
@@ -1012,6 +1044,7 @@ def sync_benchmark_dataset(
         db=db,
         rows=rows,
         current_user_email=current_user.email,
+        invited_by_user_id=current_user.id,
         replace_existing=replace_existing,
         institution_id=current_user.institution_id,
     )
@@ -1042,6 +1075,7 @@ async def bulk_import_students(
         db=db,
         rows=rows,
         current_user_email=current_user.email,
+        invited_by_user_id=current_user.id,
         replace_existing=replace_existing,
         institution_id=current_user.institution_id,
     )
@@ -1972,6 +2006,7 @@ async def execute_import_workflow(
     failed = 0
     errors: List[dict] = []
     processed_sids: List[str] = []
+    pending_activation_emails: list[tuple[models.InstitutionInvitation, str]] = []
 
     try:
         if clean_type == "unified":
@@ -1980,6 +2015,7 @@ async def execute_import_workflow(
                 db=db,
                 rows=rows,
                 current_user_email=current_user.email,
+                invited_by_user_id=current_user.id,
                 replace_existing=replace_bool,
                 institution_id=current_user.institution_id,
             )
@@ -2021,12 +2057,6 @@ async def execute_import_workflow(
             existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(
                 models.Student.institution_id == current_user.institution_id
             ).all()}
-            seed_password = os.getenv("FORGR_SEED_PASSWORD")
-            if not seed_password:
-                if os.getenv("FORGR_ENV", "development").lower() == "production":
-                    raise RuntimeError("FORGR_SEED_PASSWORD must be configured in production.")
-                seed_password = "forgr-test-password"
-            default_pass_hash = hash_password(seed_password)
 
             for i, raw_row in enumerate(rows, start=2):
                 row = {map_dict.get(str(k).lower().strip(), str(k).lower().strip()): v for k, v in raw_row.items()}
@@ -2087,26 +2117,36 @@ async def execute_import_workflow(
                     db.add(new_student)
                     db.flush()
 
-                    # Provision student user login
-                    existing_user = db.query(models.User).filter(
-                        models.User.institution_id == current_user.institution_id,
-                        models.User.email == email,
-                    ).first()
+                    existing_user = crud.get_user_by_email(db, email)
                     if not existing_user:
-                        user_obj = models.User(
-                            email=email,
-                            password_hash=default_pass_hash,
-                            role=models.UserRole.STUDENT,
-                            linked_profile_id=new_student.id,
-                            institution_id=current_user.institution_id,
+                        invitation, raw_token = crud.create_institution_invitation(
+                            db,
+                            current_user.institution_id,
+                            email,
+                            "student",
+                            current_user.id,
                         )
-                        db.add(user_obj)
+                        pending_activation_emails.append((invitation, raw_token))
+                    else:
+                        errors.append({
+                            "row": i,
+                            "student_id": sid,
+                            "error": "An account already exists for this email; no activation invitation was created.",
+                        })
                     existing_sids.add(sid)
                     inserted += 1
 
                 processed_sids.append(sid)
 
             db.commit()
+            failed_activation_emails = _deliver_student_invitations(db, pending_activation_emails)
+            for email in failed_activation_emails:
+                failed += 1
+                errors.append({
+                    "row": None,
+                    "student_id": None,
+                    "error": f"Activation email could not be delivered to {email}; issue a new invitation after email is configured.",
+                })
 
         elif clean_type == "academics":
             existing_sids = {s.student_id for s in db.query(models.Student.student_id).filter(

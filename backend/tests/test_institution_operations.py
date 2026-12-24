@@ -143,7 +143,7 @@ def test_invitation_accepts_user_into_institution():
 
     invited_email = "faculty.north@example.com"
     invite_token = "i" + uuid.uuid4().hex
-    with patch("main.secrets.token_urlsafe", return_value=invite_token):
+    with patch("main.secrets.token_urlsafe", return_value=invite_token), patch("main.send_notification"):
         invitation = client.post(
             f"/api/institutions/{institution_id}/invitations",
             json={"email": invited_email, "role": "faculty"},

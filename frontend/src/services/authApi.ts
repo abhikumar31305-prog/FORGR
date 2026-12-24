@@ -2,6 +2,10 @@ import { apiRequest } from '../api/client'
 import { getJwtExpiration } from '../utils/jwt'
 import type { LoginPayload, LoginResponse, UserSession } from '../types/auth'
 
+interface AuthTokenResponse {
+  message: string
+}
+
 function toSession(response: LoginResponse): UserSession {
   return {
     id: response.user.id,
@@ -24,6 +28,28 @@ export async function loginWithBackend(payload: LoginPayload): Promise<UserSessi
     body: JSON.stringify(payload),
   }, false)
 
+  return toSession(response)
+}
+
+export async function requestPasswordReset(email: string): Promise<AuthTokenResponse> {
+  return apiRequest<AuthTokenResponse>('/auth/password-reset/request', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  }, false)
+}
+
+export async function confirmPasswordReset(token: string, password: string): Promise<AuthTokenResponse> {
+  return apiRequest<AuthTokenResponse>('/auth/password-reset/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  }, false)
+}
+
+export async function acceptInstitutionInvitation(token: string, password: string): Promise<UserSession> {
+  const response = await apiRequest<LoginResponse>('/auth/invitations/accept', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  }, false)
   return toSession(response)
 }
 

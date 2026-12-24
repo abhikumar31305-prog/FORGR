@@ -11,8 +11,6 @@ from sqlalchemy.orm import Session
 import models
 import schemas
 import ml_service
-import secrets
-import string
 from security import hash_password, verify_password
 
 
@@ -145,23 +143,7 @@ def create_admin_student(
         next_number += 1
         student_id = f"STU2026{next_number:04d}"
 
-    # ---------------------------------------------------------
-    # 3. Generate secure temporary password
-    # ---------------------------------------------------------
-    alphabet = (
-        string.ascii_letters
-        + string.digits
-        + "!@#$%^&*"
-    )
-
-    temporary_password = "".join(
-        secrets.choice(alphabet)
-        for _ in range(12)
-    )
-
-    # ---------------------------------------------------------
-    # 4. Create Student + User atomically
-    # ---------------------------------------------------------
+    # Create the student record; the invitation acceptance creates its login.
     try:
         db_student = models.Student(
             student_id=student_id,
@@ -173,27 +155,9 @@ def create_admin_student(
         )
 
         db.add(db_student)
-
-        # Get generated Student.id before creating User
-        db.flush()
-
-        db_user = models.User(
-            email=email,
-            password_hash=hash_password(
-                temporary_password
-            ),
-            role=models.UserRole.STUDENT,
-            linked_profile_id=db_student.id,
-            institution_id=institution_id,
-        )
-
-        db.add(db_user)
-
         db.commit()
-
         db.refresh(db_student)
-
-        return db_student, temporary_password
+        return db_student
 
     except Exception:
         db.rollback()
@@ -306,6 +270,35 @@ def create_auth_token(db: Session, user: models.User, purpose: str, hours: int =
     ))
     db.commit()
     return raw_token
+
+
+def create_institution_invitation(
+    db: Session,
+    institution_id: int,
+    email: str,
+    role: str,
+    invited_by_user_id: int,
+) -> tuple[models.InstitutionInvitation, str]:
+    normalized_email = email.strip().lower()
+    db.query(models.InstitutionInvitation).filter(
+        models.InstitutionInvitation.institution_id == institution_id,
+        models.InstitutionInvitation.email == normalized_email,
+        models.InstitutionInvitation.used_at.is_(None),
+    ).update(
+        {models.InstitutionInvitation.used_at: datetime.now(timezone.utc)},
+        synchronize_session=False,
+    )
+    raw_token = secrets.token_urlsafe(32)
+    invitation = models.InstitutionInvitation(
+        institution_id=institution_id,
+        email=normalized_email,
+        role=role,
+        token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        invited_by_user_id=invited_by_user_id,
+    )
+    db.add(invitation)
+    return invitation, raw_token
 
 
 def store_jwt_session(db: Session, user: models.User, raw_token: str, purpose: str, expires_at: datetime) -> None:
@@ -431,39 +424,42 @@ def seed_default_auth_users(db: Session) -> None:
             "role": "super_admin",
             "linked_profile_id": None,
         },
-        {
-            "email": "admin@forgr.app",
-            "password": seed_password,
-            "role": "admin",
-            "linked_profile_id": None,
-        },
-        {
-            "email": "faculty@forgr.app",
-            "password": seed_password,
-            "role": "faculty",
-            "linked_profile_id": None,
-        },
-        {
-            "email": "placement@forgr.app",
-            "password": seed_password,
-            "role": "placement_cell",
-            "linked_profile_id": None,
-        },
-        {
-            "email": "recruiter@forgr.app",
-            "password": seed_password,
-            "role": "recruiter",
-            "linked_profile_id": None,
-        },
-        {
-            "email": "parent1@forgr.app",
-            "password": seed_password,
-            "role": "parent",
-            "linked_profile_id": first_student.id if first_student is not None else None,
-        },
     ]
+    if env != "production":
+        seed_rows.extend([
+            {
+                "email": "admin@forgr.app",
+                "password": seed_password,
+                "role": "admin",
+                "linked_profile_id": None,
+            },
+            {
+                "email": "faculty@forgr.app",
+                "password": seed_password,
+                "role": "faculty",
+                "linked_profile_id": None,
+            },
+            {
+                "email": "placement@forgr.app",
+                "password": seed_password,
+                "role": "placement_cell",
+                "linked_profile_id": None,
+            },
+            {
+                "email": "recruiter@forgr.app",
+                "password": seed_password,
+                "role": "recruiter",
+                "linked_profile_id": None,
+            },
+            {
+                "email": "parent1@forgr.app",
+                "password": seed_password,
+                "role": "parent",
+                "linked_profile_id": first_student.id if first_student is not None else None,
+            },
+        ])
 
-    if first_student is not None:
+    if first_student is not None and env != "production":
         seed_rows.append(
             {
                 "email": first_student.email,
@@ -481,7 +477,11 @@ def seed_default_auth_users(db: Session) -> None:
                     password_hash=hash_password(row["password"]),
                     role=row["role"],
                     linked_profile_id=row["linked_profile_id"],
-                    institution_id=first_student.institution_id if first_student is not None else 1,
+                    institution_id=(
+                        first_student.institution_id
+                        if first_student is not None and row["role"] != "super_admin"
+                        else 1
+                    ),
                 )
             )
 

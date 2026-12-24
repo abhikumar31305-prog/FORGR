@@ -6,7 +6,11 @@ import {
   type ReactNode,
 } from 'react'
 import type { UserSession } from '../types/auth'
-import { loginWithBackend, logoutWithBackend } from '../services/authApi'
+import {
+  acceptInstitutionInvitation,
+  loginWithBackend,
+  logoutWithBackend,
+} from '../services/authApi'
 import { setAccessToken, setUnauthorizedHandler } from '../api/client'
 import { isJwtExpired } from '../utils/jwt'
 import { AuthContext } from './auth-context'
@@ -62,6 +66,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return nextSession
   }, [])
 
+  const acceptInvitation = useCallback(async (token: string, password: string) => {
+    const nextSession = await acceptInstitutionInvitation(token, password)
+    try {
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(nextSession))
+    } catch {
+      void 0
+    }
+    setAccessToken(nextSession.accessToken)
+    setSession(nextSession)
+    return nextSession
+  }, [])
+
   const logout = useCallback(() => {
     void logoutWithBackend().catch(() => undefined)
     try {
@@ -77,9 +93,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       session,
       login,
+      acceptInvitation,
       logout,
     }),
-    [login, logout, session],
+    [acceptInvitation, login, logout, session],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -311,13 +311,12 @@ export function LoginPage() {
               <label className="forgr-remember">
                 <input type="checkbox" defaultChecked /> Remember this device
               </label>
-              <button
-                type="button"
-                onClick={() => alert('For password reset support, please contact your university IT department or campus administrator.')}
-                style={{ background: 'none', border: 'none', color: 'var(--amber)', cursor: 'pointer', fontSize: '0.82rem', padding: 0 }}
+              <Link
+                to="/password-reset"
+                style={{ color: 'var(--amber)', cursor: 'pointer', fontSize: '0.82rem', textDecoration: 'none' }}
               >
                 Forgot Password?
-              </button>
+              </Link>
             </div>
 
             {/* Error */}
@@ -356,14 +355,7 @@ export function LoginPage() {
           </div>
 
           <div className="forgr-signup-line">
-            First time on FORGR?{' '}
-            <button
-              type="button"
-              onClick={() => alert('New student and staff accounts are provisioned directly by your campus administrator. Use your university email or student ID to sign in, or contact your department admin.')}
-              style={{ background: 'none', border: 'none', color: 'var(--ember)', cursor: 'pointer', fontSize: '0.84rem', fontWeight: 600, padding: 0 }}
-            >
-              Create Account / Sign Up →
-            </button>
+            New to FORGR? Accounts are invitation-only. Ask your institution administrator to create your account and send an activation link.
           </div>
         </div>
 

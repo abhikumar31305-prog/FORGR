@@ -52,22 +52,13 @@ npm run build
 - Student: editor of their own growth data
 - Parent: read-only analytics viewer
 
-## Login Credentials (Current Backend)
+## Account Access
 
-- Admin:
-  - Email/ID: `admin@forgr.app`
-  - Password: any value with at least 4 characters
-- Student:
-  - Email/ID: existing student email or student ID from backend DB
-  - Password: any value with at least 4 characters
-- Parent:
-  - Email/ID: existing student email or student ID from backend DB
-  - Password: any value with at least 4 characters
-
-Sample student record in current DB:
-
-- Student ID: `STU001`
-- Email: `satyam@gmail.com`
+Accounts are invitation-only. Platform administrators create institution administrators;
+institution administrators provision staff and student accounts. Invitees set their own
+password through the one-time link sent to their email. Use **Forgot Password?** on the
+login page to request a reset link. Production account onboarding and recovery require
+SMTP to be configured; see [`docs/ACCOUNT_ACCESS.md`](../docs/ACCOUNT_ACCESS.md).
 
 ## Role Access Matrix
 

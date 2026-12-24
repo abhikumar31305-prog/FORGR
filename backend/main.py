@@ -16,7 +16,11 @@ import models
 import schemas
 import crud
 import ml_service
-from notifications import send_notification
+from notifications import (
+    NotificationDeliveryError,
+    account_action_url,
+    send_notification,
+)
 from auth import (
     build_user_response,
     check_student_access,
@@ -24,7 +28,6 @@ from auth import (
     get_current_user,
     login_user,
     refresh_user_tokens,
-    register_user,
     issue_token_response,
     require_role,
     require_super_admin,
@@ -368,19 +371,15 @@ def healthcheck():
 
 # ── Auth ─────────────────────────────────────────────────────────────
 
-@app.post("/auth/register", response_model=schemas.LoginResponse)
+@app.post("/auth/register", status_code=410)
 def register(
-    payload: schemas.RegisterRequest,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(require_role("admin")),
+    _payload: schemas.RegisterRequest,
+    _current_user: models.User = Depends(require_role("admin")),
 ):
-    try:
-        response = register_user(db, payload, institution_id=current_user.institution_id)
-        crud.record_login_attempt(db, payload.email, True, payload.role, "registration")
-        return response
-    except ValueError as exc:
-        crud.record_login_attempt(db, payload.email, False, payload.role, str(exc))
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise HTTPException(
+        status_code=410,
+        detail="Direct registration is disabled. Institution administrators must invite users.",
+    )
 
 
 @app.post("/auth/login", response_model=schemas.LoginResponse)
@@ -419,7 +418,22 @@ def request_password_reset(payload: schemas.PasswordResetRequest, db: Session = 
     user = crud.get_user_by_email(db, payload.email)
     if user is not None:
         token = crud.create_auth_token(db, user, "password_reset", hours=1)
-        send_notification(user.email, "FORGR password reset", f"Use this password reset token: {token}")
+        try:
+            reset_url = account_action_url("/password-reset", token)
+            send_notification(
+                user.email,
+                "Reset your FORGR password",
+                f"Use this one-time link within one hour to reset your password:\n\n{reset_url}\n",
+            )
+        except NotificationDeliveryError as exc:
+            crud.consume_auth_token(db, token, "password_reset")
+            logging.getLogger("forgr.auth").error(
+                "password_reset_email_failed",
+                extra={"user_id": user.id, "error": str(exc)},
+            )
+            return {
+                "message": "If an account exists for that email, password reset instructions will be sent."
+            }
         crud.record_edit_action(db, "auth_tokens", None, user.email, "password_reset_requested", institution_id=user.institution_id)
         db.commit()
     return {"message": "If an account exists for that email, password reset instructions will be sent."}
@@ -430,6 +444,15 @@ def confirm_password_reset(payload: schemas.PasswordResetConfirm, db: Session = 
     try:
         user = crud.consume_auth_token(db, payload.token, "password_reset")
         user.password_hash = crud.hash_password(payload.password)
+        crud.revoke_user_jwt_sessions(db, user.id)
+        db.query(models.AuthToken).filter(
+            models.AuthToken.user_id == user.id,
+            models.AuthToken.purpose == "password_reset",
+            models.AuthToken.used_at.is_(None),
+        ).update(
+            {models.AuthToken.used_at: datetime.now(timezone.utc)},
+            synchronize_session=False,
+        )
         crud.record_edit_action(db, "users", None, user.email, "password_reset", institution_id=user.institution_id)
         db.commit()
         return {"message": "Password updated. You can sign in with the new password."}
@@ -445,8 +468,8 @@ def change_password(
 ):
     if not verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Current password does not match.")
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
+    if len(payload.new_password) < 8:
+        raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=400, detail="New password must be different from current password.")
     
@@ -695,6 +718,8 @@ def assign_user_to_institution(
     target_role = target.role.value if hasattr(target.role, "value") else str(target.role)
     if role == "admin" and target_role == "super_admin":
         raise HTTPException(status_code=403, detail="Institution administrators cannot manage platform super administrators.")
+    if role == "admin" and payload.role in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Institution administrators cannot assign administrator roles.")
     if payload.role == "super_admin" and role != "super_admin":
         raise HTTPException(status_code=403, detail="Only super administrators can assign the super-admin role.")
 
@@ -716,26 +741,49 @@ def create_institution_invitation(
     institution = _require_institution_access(current_user, institution_id, db)
     if payload.role == "super_admin":
         raise HTTPException(status_code=403, detail="Super-admin invitations are not institution-managed.")
+    role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    if role == "admin" and payload.role == "admin":
+        raise HTTPException(status_code=403, detail="Only super administrators can invite institution administrators.")
     if not institution.is_active:
         raise HTTPException(status_code=409, detail="Institution is inactive.")
 
-    raw_token = secrets.token_urlsafe(32)
-    invitation = models.InstitutionInvitation(
-        institution_id=institution.id,
-        email=payload.email.strip().lower(),
-        role=payload.role,
-        token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
-        expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-        invited_by_user_id=current_user.id,
+    existing_user = crud.get_user_by_email(db, payload.email)
+    if existing_user is not None:
+        if existing_user.institution_id != institution.id:
+            raise HTTPException(status_code=409, detail="This email already belongs to another institution.")
+        raise HTTPException(
+            status_code=409,
+            detail="An account already exists for this email. Use password reset or manage the existing account.",
+        )
+
+    invitation, raw_token = crud.create_institution_invitation(
+        db,
+        institution.id,
+        payload.email,
+        payload.role,
+        current_user.id,
     )
-    db.add(invitation)
     db.commit()
     db.refresh(invitation)
-    send_notification(
-        invitation.email,
-        "FORGR institution invitation",
-        f"Your institution invitation token: {raw_token}",
-    )
+    try:
+        invitation_url = account_action_url("/invite/accept", raw_token)
+        send_notification(
+            invitation.email,
+            "You have been invited to FORGR",
+            f"You have been invited to join {institution.name} as {invitation.role.replace('_', ' ')}.\n\n"
+            f"Accept the invitation and set your password within seven days:\n\n{invitation_url}\n",
+        )
+    except NotificationDeliveryError as exc:
+        invitation.used_at = datetime.now(timezone.utc)
+        db.commit()
+        logging.getLogger("forgr.auth").error(
+            "institution_invitation_email_failed",
+            extra={"invitation_id": invitation.id, "error": str(exc)},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Invitation email could not be sent. Configure email delivery and try again.",
+        ) from exc
     return invitation
 
 
@@ -758,23 +806,38 @@ def accept_institution_invitation(
 
     user = crud.get_user_by_email(db, invitation.email)
     if user is None:
+        linked_profile_id = None
+        if invitation.role == "student":
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == institution.id,
+                models.Student.email.ilike(invitation.email),
+            ).first()
+            linked_profile_id = student.id if student is not None else None
         user = models.User(
             email=invitation.email,
             password_hash=hash_password(payload.password),
             role=invitation.role,
             institution_id=institution.id,
+            linked_profile_id=linked_profile_id,
         )
         db.add(user)
         db.flush()
     else:
-        if user.institution_id not in (institution.id, 1):
+        if user.institution_id != institution.id:
             raise HTTPException(status_code=409, detail="Email belongs to another institution.")
         user.password_hash = hash_password(payload.password)
         user.role = invitation.role
         user.institution_id = institution.id
+        if invitation.role == "student":
+            student = db.query(models.Student).filter(
+                models.Student.institution_id == institution.id,
+                models.Student.email.ilike(invitation.email),
+            ).first()
+            user.linked_profile_id = student.id if student is not None else user.linked_profile_id
 
     invitation.used_at = datetime.now(timezone.utc)
     db.commit()
+    crud.revoke_user_jwt_sessions(db, user.id)
     db.refresh(user)
     return issue_token_response(db, user)
 
@@ -1252,13 +1315,45 @@ def admin_create_student(
     current_user: models.User = Depends(require_role("admin")),
 ):
     try:
-        student, temporary_password = crud.create_admin_student(
+        student = crud.create_admin_student(
             db, payload, institution_id=current_user.institution_id
         )
-
+        invitation, raw_token = crud.create_institution_invitation(
+            db,
+            current_user.institution_id,
+            student.email,
+            "student",
+            current_user.id,
+        )
+        db.commit()
+        db.refresh(invitation)
+        activation_sent = True
+        activation_message = "Activation email sent."
+        try:
+            invitation_url = account_action_url("/invite/accept", raw_token)
+            send_notification(
+                student.email,
+                "Activate your FORGR student account",
+                f"Your student account is ready. Set your password using this one-time link "
+                f"within seven days:\n\n{invitation_url}\n",
+            )
+        except NotificationDeliveryError as exc:
+            invitation.used_at = datetime.now(timezone.utc)
+            db.commit()
+            activation_sent = False
+            activation_message = (
+                "Student created, but activation email was not delivered. "
+                "Configure SMTP and issue a new invitation."
+            )
+            logging.getLogger("forgr.auth").error(
+                "student_activation_email_failed",
+                extra={"student_id": student.student_id, "error": str(exc)},
+            )
         return schemas.AdminStudentCreateResponse(
             student=student,
-            temporary_password=temporary_password,
+            temporary_password=None,
+            activation_sent=activation_sent,
+            activation_message=activation_message,
         )
 
     except ValueError as exc:

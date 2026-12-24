@@ -154,7 +154,7 @@ export const LandingPage: React.FC = () => {
             </div>
           </Link>
 
-          <nav className={`landing-nav-links ${mobileMenuOpen ? 'open' : ''}`}>
+          <nav id="landing-navigation" className={`landing-nav-links ${mobileMenuOpen ? 'open' : ''}`}>
             <a href="#features" onClick={(e) => scrollToSection(e, 'features')}>Features</a>
             <a href="#how-it-works" onClick={(e) => scrollToSection(e, 'how-it-works')}>How It Works</a>
             <a href="#benefits" onClick={(e) => scrollToSection(e, 'benefits')}>Benefits</a>
@@ -190,6 +190,8 @@ export const LandingPage: React.FC = () => {
               className="landing-mobile-toggle"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label="Toggle menu"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="landing-navigation"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 {mobileMenuOpen ? (
@@ -972,10 +974,7 @@ export const LandingPage: React.FC = () => {
               <p className="footer-tagline">
                 Student profiling, academic monitoring, and placement readiness platform.
               </p>
-              <div className="system-status">
-                <span className="status-dot green" />
-                <span>All Core Services Operational</span>
-              </div>
+              <p className="footer-platform-note">One workspace for academic, skills, and placement records.</p>
             </div>
 
             <div className="footer-links-col">

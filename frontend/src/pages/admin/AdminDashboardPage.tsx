@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { getAdminDashboardData } from '../../services/dashboardApi'
 import { getStudents } from '../../services/studentsApi'
 import { getStudentProfile, updateStudentProfile } from '../../services/profileApi'
-import type { AdminDashboardData, Student, StudentProfile } from '../../types/domain'
+import { useAuth } from '../../context/useAuth'
+import { ChartCard, EmptyState, ErrorState, SkeletonLoader, StatusBadge, riskToTone } from '../../components/ui'
+import type { AdminDashboardData, Student, StudentProfile, StudentTableRow } from '../../types/domain'
 
 function marksToText(marks: StudentProfile['marks']) {
   return Object.entries(marks).map(([s, v]) => `${s}: ${v}`).join('\n')
@@ -25,7 +37,30 @@ function riskBadgeClass(risk: string) {
   return 'ok'
 }
 
+function downloadStudentRows(rows: StudentTableRow[]) {
+  const headers = ['Student ID', 'Name', 'Department', 'Year', 'Risk', 'Attendance', 'Employability']
+  const values = rows.map((row) => [
+    row.student_id,
+    row.name,
+    row.department,
+    row.year,
+    row.overall_risk,
+    row.attendance_percentage ?? '',
+    row.employability_score ?? '',
+  ])
+  const csv = [headers, ...values]
+    .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','))
+    .join('\n')
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'forgr-institution-report.csv'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
 export function AdminDashboardPage() {
+  const { session } = useAuth()
   const [students, setStudents] = useState<Student[]>([])
   const [data, setData] = useState<AdminDashboardData | null>(null)
   const [branchFilter, setBranchFilter] = useState('all')
@@ -39,6 +74,8 @@ export function AdminDashboardPage() {
   const [profileLoading, setProfileLoading] = useState(false)
   const [error, setError] = useState('')
   const [saveMessage, setSaveMessage] = useState('')
+  const [directoryPage, setDirectoryPage] = useState(1)
+  const directoryPageSize = 12
   useEffect(() => {
     async function load() {
       setIsLoading(true); setError(''); setSaveMessage('')
@@ -52,20 +89,6 @@ export function AdminDashboardPage() {
     }
     void load()
   }, [])
-
-  useEffect(() => {
-    async function loadProfile() {
-      if (!selectedStudentId) { setProfile(null); return }
-      setProfileLoading(true); setError('')
-      try {
-        const p = await getStudentProfile(selectedStudentId)
-        setProfile(p); setAttendanceText(String(p.attendancePercent)); setMarksText(marksToText(p.marks))
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load profile.')
-      } finally { setProfileLoading(false) }
-    }
-    void loadProfile()
-  }, [selectedStudentId])
 
   const [searchQuery, setSearchQuery] = useState('')
 
@@ -85,6 +108,42 @@ export function AdminDashboardPage() {
     ? selectedStudentId
     : filteredRows[0]?.student_id ?? ''
 
+  useEffect(() => {
+    let isCurrentRequest = true
+
+    async function loadProfile() {
+      if (!effectiveSelectedStudentId) {
+        setProfile(null)
+        setAttendanceText('')
+        setMarksText('')
+        setProfileLoading(false)
+        return
+      }
+      setProfile(null)
+      setProfileLoading(true)
+      setError('')
+      try {
+        const nextProfile = await getStudentProfile(effectiveSelectedStudentId)
+        if (isCurrentRequest) {
+          setProfile(nextProfile)
+          setAttendanceText(String(nextProfile.attendancePercent))
+          setMarksText(marksToText(nextProfile.marks))
+        }
+      } catch (err) {
+        if (isCurrentRequest) {
+          setError(err instanceof Error ? err.message : 'Failed to load profile.')
+        }
+      } finally {
+        if (isCurrentRequest) setProfileLoading(false)
+      }
+    }
+    void loadProfile()
+
+    return () => {
+      isCurrentRequest = false
+    }
+  }, [effectiveSelectedStudentId])
+
   const selectedStudent = useMemo(() => students.find((s) => s.student_id === effectiveSelectedStudentId) ?? null, [effectiveSelectedStudentId, students])
 
   const onSave = async (e: FormEvent<HTMLFormElement>) => {
@@ -100,102 +159,143 @@ export function AdminDashboardPage() {
     } finally { setIsSaving(false) }
   }
 
-  if (isLoading) return <div className="fg-loading">Loading admin dashboard...</div>
-  if (error && !data) return <div className="fg-error">{error}</div>
-  if (!data) return <div className="fg-error">Unknown dashboard error.</div>
+  if (isLoading) {
+    return (
+      <div className="ds-stack">
+        <SkeletonLoader type="card" />
+        <div className="ds-grid-4">
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+        </div>
+        <SkeletonLoader type="table" rows={6} />
+      </div>
+    )
+  }
+  if (error && !data) return <ErrorState title="Unable to load admin dashboard" message={error} />
+  if (!data) return <ErrorState title="Dashboard unavailable" message="Unknown dashboard error." />
 
-  const placementRate = data.totalStudents > 0 ? Math.round((data.placementReadyStudents / data.totalStudents) * 100) : 0
+  const placementRate = data.totalStudents > 0
+    ? Math.round((data.placementReadyStudents / data.totalStudents) * 100)
+    : null
+  const firstName = session?.name.trim().split(/\s+/)[0]
+  const timeOfDay = new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'
+  const today = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date())
+  const riskRows = filteredRows.filter((row) => row.overall_risk !== 'Low').slice(0, 8)
+  const totalDirectoryPages = Math.max(1, Math.ceil(filteredRows.length / directoryPageSize))
+  const safeDirectoryPage = Math.min(directoryPage, totalDirectoryPages)
+  const pagedDirectoryRows = filteredRows.slice(
+    (safeDirectoryPage - 1) * directoryPageSize,
+    safeDirectoryPage * directoryPageSize,
+  )
+
+  const departmentCounts = Object.entries(
+    data.studentRows.reduce<Record<string, number>>((acc, row) => {
+      acc[row.department] = (acc[row.department] || 0) + 1
+      return acc
+    }, {}),
+  )
+    .map(([department, count]) => ({ department, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+
+  const riskColorMap: Record<string, string> = {
+    Low: '#10b981',
+    Medium: '#f59e0b',
+    High: '#ef4444',
+  }
 
   return (
-    <div className="fg-panel-enter">
-      <section className="institution-welcome">
-        <div>
-          <p className="institution-welcome-eyebrow">INSTITUTION OVERVIEW · LIVE</p>
-          <h2>Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}.</h2>
-          <p>Review student progress, identify intervention needs, and manage placement readiness.</p>
+    <div className="fg-panel-enter admin-dashboard">
+      <section className="institution-welcome admin-welcome">
+        <div className="admin-welcome-copy">
+          <p className="institution-welcome-eyebrow">INSTITUTION WORKSPACE</p>
+          <h2>Good {timeOfDay}{firstName ? `, ${firstName}` : ''}.</h2>
+          <p>Your student outcomes and intervention priorities, in one place.</p>
+          <time className="admin-date" dateTime={new Date().toISOString().slice(0, 10)}>{today}</time>
         </div>
         <div className="institution-welcome-actions">
-          <button type="button" className="institution-action-secondary" onClick={() => {
-            const headers = ['Student ID', 'Name', 'Department', 'Year', 'Risk', 'Attendance', 'Employability']
-            const rows = data.studentRows.map((row) => [row.student_id, row.name, row.department, row.year, row.overall_risk, row.attendance_percentage ?? '', row.employability_score ?? ''])
-            const csv = [headers, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n')
-            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-            const link = document.createElement('a')
-            link.href = url
-            link.download = 'forgr-institution-report.csv'
-            link.click()
-            URL.revokeObjectURL(url)
-          }}>Export report</button>
+          <button type="button" className="institution-action-secondary" onClick={() => downloadStudentRows(data.studentRows)}>Export report</button>
+          <Link to="/admin/audit-logs" className="institution-action-secondary">Audit logs</Link>
           <Link to="/admin/bulk-import" className="institution-action-primary">Import students</Link>
         </div>
       </section>
-      {/* ── Stat cards ── */}
-      <div className="fg-row fg-grid fg-g4">
+      <div className="fg-row fg-grid fg-g4 admin-stat-grid" role="group" aria-label="Institution metrics">
         <div className="fg-stat-card" style={{ '--accent': 'var(--tempered)' } as React.CSSProperties}>
           <div className="fg-lbl">Students tracked</div>
           <div className="fg-val">{data.totalStudents.toLocaleString()}</div>
-          <div className="fg-delta flat">All branches</div>
+          <div className="fg-delta flat">Across all departments</div>
         </div>
         <div className="fg-stat-card" style={{ '--accent': 'var(--patina)' } as React.CSSProperties}>
           <div className="fg-lbl">Avg. employability</div>
-          <div className="fg-val">{data.avgEmployability ?? 74}<span className="fg-u">/100</span></div>
-          <div className="fg-delta up">▲ live cohort metric</div>
+          <div className="fg-val">{data.avgEmployability == null ? '—' : <>{Math.round(data.avgEmployability)}<span className="fg-u">/100</span></>}</div>
+          <div className="fg-delta flat">Institution-wide average</div>
         </div>
         <div className="fg-stat-card" style={{ '--accent': 'var(--ember)' } as React.CSSProperties}>
-          <div className="fg-lbl">At-risk students</div>
-          <div className="fg-val">{data.highRiskStudents}</div>
-          <div className="fg-delta down">▲ needs review</div>
+          <div className="fg-lbl">High-risk students</div>
+          <div className="fg-val">{data.highRiskStudents.toLocaleString()}</div>
+          <div className="fg-delta down">{data.lowAttendanceStudents.toLocaleString()} with low attendance</div>
         </div>
         <div className="fg-stat-card" style={{ '--accent': 'var(--amber)' } as React.CSSProperties}>
-          <div className="fg-lbl">Placement rate</div>
-          <div className="fg-val">{placementRate}<span className="fg-u">%</span></div>
-          <div className="fg-delta up">ready</div>
+          <div className="fg-lbl">Placement ready</div>
+          <div className="fg-val">{placementRate == null ? '—' : <>{placementRate}<span className="fg-u">%</span></>}</div>
+          <div className="fg-delta flat">{data.placementReadyStudents.toLocaleString()} of {data.totalStudents.toLocaleString()} students</div>
         </div>
       </div>
 
-      {/* ── Risk queue table ── */}
-      <div className="fg-row fg-card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-          <h3 style={{ margin: 0 }}>Risk queue</h3>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Link
-              to="/admin/bulk-import"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                padding: '6px 14px',
-                borderRadius: 8,
-                background: 'var(--ember, #FF5A28)',
-                color: '#FFF',
-                border: 'none',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-                boxShadow: '0 2px 8px rgba(255,90,40,0.3)',
-              }}
-            >
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
-              </svg>
-              Upload New Dataset (ML Sync)
-            </Link>
-            <button type="button" className="fg-card-action" onClick={() => {
-              const headers = ['Student ID', 'Name', 'Department', 'Year', 'Risk', 'Attendance', 'Employability']
-              const rows = data.studentRows.map((row) => [row.student_id, row.name, row.department, row.year, row.overall_risk, row.attendance_percentage ?? '', row.employability_score ?? ''])
-              const csv = [headers, ...rows].map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\n')
-              const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-              const link = document.createElement('a')
-              link.href = url
-              link.download = 'forgr-student-directory.csv'
-              link.click()
-              URL.revokeObjectURL(url)
-            }}>Export list</button>
-          </div>
+      {(data.riskDistribution.length > 0 || departmentCounts.length > 0) && (
+        <div className="fg-row ds-grid-2">
+          <ChartCard title="Risk distribution" subtitle="Student risk tiers across the institution">
+            {data.riskDistribution.length === 0 ? (
+              <EmptyState title="No risk distribution data" description="Risk analytics will appear once student records are scored." />
+            ) : (
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={data.riskDistribution} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="level" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} />
+                  <YAxis stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }}
+                  />
+                  <Bar dataKey="students" name="Students" radius={[6, 6, 0, 0]}>
+                    {data.riskDistribution.map((entry) => (
+                      <Cell key={entry.level} fill={riskColorMap[entry.level] ?? '#5FA8C4'} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </ChartCard>
+
+          <ChartCard title="Department cohorts" subtitle="Student headcount by department">
+            {departmentCounts.length === 0 ? (
+              <EmptyState title="No department data" description="Department counts appear once students are enrolled." />
+            ) : (
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={departmentCounts} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="department" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 11 }} />
+                  <YAxis stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }}
+                  />
+                  <Bar dataKey="count" name="Students" fill="#5FA8C4" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </ChartCard>
         </div>
-        <div className="fg-cap">Sorted by urgency. Flags trigger automatically from attendance, backlog and dropout models.</div>
+      )}
+
+      <section className="fg-row fg-card admin-card" aria-labelledby="risk-queue-title">
+        <div className="admin-section-header">
+          <div>
+            <h2 id="risk-queue-title">Risk queue</h2>
+            <p className="fg-cap">Students who may benefit from timely support.</p>
+          </div>
+          <span className="admin-count">{data.highRiskStudents.toLocaleString()} high risk</span>
+        </div>
 
         {data.alerts.length > 0 && (
           <div className="fg-alert-banner" style={{ marginBottom: 16 }}>
@@ -212,114 +312,144 @@ export function AdminDashboardPage() {
           </div>
         )}
 
-        <table className="fg-table">
-          <thead>
-            <tr>
-              <th>Student</th>
-              <th>Risk</th>
-              <th>Attendance</th>
-              <th>Score</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredRows.filter((r) => r.overall_risk !== 'Low').slice(0, 8).map((row) => (
-              <tr key={row.student_id} className={row.student_id === effectiveSelectedStudentId ? 'selected-row' : ''} onClick={() => setSelectedStudentId(row.student_id)} style={{ cursor: 'pointer' }}>
-                <td>
-                  <div className="fg-name-cell">
-                    <div className="fg-init">{getInitials(row.name)}</div>
-                    {row.name} — {row.department}
-                  </div>
-                </td>
-                <td><span className={`fg-badge ${riskBadgeClass(row.overall_risk)}`}>{row.overall_risk.toUpperCase()}</span></td>
-                <td>{row.attendance_percentage != null ? `${Math.round(row.attendance_percentage)}%` : '—'}</td>
-                <td>{row.employability_score != null ? `${Math.round(row.employability_score)}/100` : '—'}</td>
-                <td><button className="fg-mini-btn" type="button" onClick={(event) => { event.stopPropagation(); setSelectedStudentId(row.student_id) }}>Review</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* ── Cohort ranking ── */}
-      <div className="fg-row">
-        <div className="fg-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <h3 style={{ margin: 0 }}>Student directory</h3>
-            <input
-              type="text"
-              placeholder="🔍 Search student or ID..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                background: 'var(--steel, #1D1F23)',
-                border: '1px solid var(--line, #303237)',
-                borderRadius: 6,
-                padding: '4px 10px',
-                fontSize: 12,
-                color: 'var(--off-white, #ECEAE5)',
-                width: 170,
-              }}
-            />
-          </div>
-          <div className="fg-filter-row">
-            {branches.map((b) => (
-              <button type="button" key={b} className={`fg-filter-chip ${branchFilter === b ? 'active' : ''}`} onClick={() => setBranchFilter(b)}>
-                {b === 'all' ? 'All branches' : b}
-              </button>
-            ))}
-            {['all', '1', '2', '3', '4'].map((y) => (
-              <button type="button" key={y} className={`fg-filter-chip ${yearFilter === y ? 'active' : ''}`} onClick={() => setYearFilter(y)}>
-                {y === 'all' ? 'All years' : `Year ${y}`}
-              </button>
-            ))}
-          </div>
-
-          <table className="fg-table">
-            <thead><tr><th>#</th><th>Student</th><th>CGPA</th><th>Risk</th></tr></thead>
+        <div className="admin-table-wrap">
+          <table className="fg-table" aria-label="Students requiring attention">
+            <thead>
+              <tr><th>Student</th><th>Risk</th><th>Attendance</th><th>Employability</th><th><span className="sr-only">Actions</span></th></tr>
+            </thead>
             <tbody>
-              {filteredRows.slice(0, 12).map((r, i) => (
-                <tr key={r.student_id} className={r.student_id === effectiveSelectedStudentId ? 'selected-row' : ''} onClick={() => setSelectedStudentId(r.student_id)} style={{ cursor: 'pointer' }}>
-                  <td>{i + 1}</td>
-                  <td>{r.name}</td>
-                  <td>{r.cgpa?.toFixed(2) ?? '—'}</td>
-                  <td><span className={`fg-badge ${riskBadgeClass(r.overall_risk)}`}>{r.overall_risk}</span></td>
+              {riskRows.map((row) => (
+                <tr key={row.student_id} className={row.student_id === effectiveSelectedStudentId ? 'selected-row' : undefined}>
+                  <td>
+                    <div className="fg-name-cell">
+                      <div className="fg-init" aria-hidden="true">{getInitials(row.name)}</div>
+                      <div><strong>{row.name}</strong><span>{row.department} · Year {row.year}</span></div>
+                    </div>
+                  </td>
+                  <td><span className={`fg-badge ${riskBadgeClass(row.overall_risk)}`}>{row.overall_risk}</span></td>
+                  <td>{row.attendance_percentage != null ? `${Math.round(row.attendance_percentage)}%` : '—'}</td>
+                  <td>{row.employability_score != null ? `${Math.round(row.employability_score)}/100` : '—'}</td>
+                  <td><button className="fg-mini-btn" type="button" onClick={() => setSelectedStudentId(row.student_id)} aria-label={`Review ${row.name}`}>Review</button></td>
                 </tr>
               ))}
+              {riskRows.length === 0 && (
+                <tr><td colSpan={5} className="admin-table-empty">
+                  {filteredRows.length === 0 ? 'No students match these filters.' : 'No at-risk students in this view.'}
+                </td></tr>
+              )}
             </tbody>
           </table>
-          {filteredRows.length > 12 && <div className="fg-cap" style={{ textAlign: 'center', marginTop: 8 }}>Showing 12 of {filteredRows.length} students</div>}
         </div>
+      </section>
 
-      </div>
+      <section className="fg-row fg-card admin-card" aria-labelledby="student-directory-title">
+          <div className="admin-section-header admin-directory-header">
+            <div>
+              <h2 id="student-directory-title">Student directory</h2>
+              <p className="fg-cap">{filteredRows.length.toLocaleString()} students in the current view</p>
+            </div>
+            <label className="admin-search-field">
+              <span className="sr-only">Search students</span>
+              <input
+              type="text"
+              placeholder="Search name, ID, department"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setDirectoryPage(1) }}
+              />
+            </label>
+          </div>
+          <div className="admin-filter-groups">
+            <div className="admin-filter-group" role="group" aria-label="Filter by department">
+              <span className="admin-filter-label">Department</span>
+              <div className="fg-filter-row">
+                {branches.map((branch) => (
+                  <button type="button" key={branch} aria-pressed={branchFilter === branch} className={`fg-filter-chip ${branchFilter === branch ? 'active' : ''}`} onClick={() => { setBranchFilter(branch); setDirectoryPage(1) }}>
+                    {branch === 'all' ? 'All' : branch}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="admin-filter-group" role="group" aria-label="Filter by cohort year">
+              <span className="admin-filter-label">Cohort year</span>
+              <div className="fg-filter-row">
+                {['all', '1', '2', '3', '4'].map((year) => (
+                  <button type="button" key={year} aria-pressed={yearFilter === year} className={`fg-filter-chip ${yearFilter === year ? 'active' : ''}`} onClick={() => { setYearFilter(year); setDirectoryPage(1) }}>
+                    {year === 'all' ? 'All' : `Year ${year}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
 
-      {/* ── Edit selected student ── */}
-      <div className="fg-card" style={{ marginTop: 0 }}>
-        <h3>Edit selected student</h3>
+          <div className="admin-table-wrap">
+            <table className="fg-table" aria-label="Student directory">
+              <thead><tr><th>#</th><th>Student</th><th>Department</th><th>Year</th><th>CGPA</th><th>Risk</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <tbody>
+                {pagedDirectoryRows.map((row, index) => (
+                  <tr key={row.student_id} className={row.student_id === effectiveSelectedStudentId ? 'selected-row' : undefined}>
+                    <td>{(safeDirectoryPage - 1) * directoryPageSize + index + 1}</td>
+                    <td><strong>{row.name}</strong><span className="admin-student-id">{row.student_id}</span></td>
+                    <td>{row.department}</td>
+                    <td>{row.year}</td>
+                    <td>{row.cgpa?.toFixed(2) ?? '—'}</td>
+                    <td><StatusBadge tone={riskToTone(row.overall_risk)} dot>{row.overall_risk}</StatusBadge></td>
+                    <td><button className="fg-mini-btn" type="button" onClick={() => setSelectedStudentId(row.student_id)} aria-label={`Edit ${row.name}`}>Edit</button></td>
+                  </tr>
+                ))}
+                {filteredRows.length === 0 && (
+                  <tr><td colSpan={7} className="admin-table-empty">No students match your search and filters.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {totalDirectoryPages > 1 && (
+            <div className="ds-table-pagination" style={{ marginTop: 12, borderRadius: 9, border: '1px solid var(--border)' }}>
+              <span className="ds-pagination-info">
+                Showing {(safeDirectoryPage - 1) * directoryPageSize + 1}–{Math.min(safeDirectoryPage * directoryPageSize, filteredRows.length)} of {filteredRows.length.toLocaleString()}
+              </span>
+              <div className="ds-pagination-controls">
+                <button type="button" className="ds-btn ds-btn-secondary ds-btn-sm" onClick={() => setDirectoryPage((p) => Math.max(1, p - 1))} disabled={safeDirectoryPage <= 1}>Prev</button>
+                <span className="ds-pagination-page">Page {safeDirectoryPage} of {totalDirectoryPages}</span>
+                <button type="button" className="ds-btn ds-btn-secondary ds-btn-sm" onClick={() => setDirectoryPage((p) => Math.min(totalDirectoryPages, p + 1))} disabled={safeDirectoryPage >= totalDirectoryPages}>Next</button>
+              </div>
+            </div>
+          )}
+      </section>
+
+      <section className="fg-card admin-card admin-editor-card" aria-labelledby="student-editor-title">
+        <div className="admin-section-header">
+          <div>
+            <h2 id="student-editor-title">Student profile</h2>
+            <p className="fg-cap">Update attendance and academic marks for the selected student.</p>
+          </div>
+        </div>
         {!selectedStudent ? (
-          <div className="fg-empty">Select a student to update attendance and marks.</div>
+          <div className="fg-empty">Select a student from the directory to review their profile.</div>
         ) : profileLoading ? (
           <div className="fg-loading">Loading student profile...</div>
         ) : (
           <form onSubmit={onSave} style={{ display: 'grid', gap: 16 }}>
-            <div className="fg-cap">Editing {selectedStudent.name} | {selectedStudent.department} | Year {selectedStudent.year}</div>
+            <div className="admin-selected-student">
+              <span className="fg-init" aria-hidden="true">{getInitials(selectedStudent.name)}</span>
+              <span><strong>{selectedStudent.name}</strong><small>{selectedStudent.student_id} · {selectedStudent.department} · Year {selectedStudent.year}</small></span>
+            </div>
             <div className="fg-form-grid narrow">
               <div className="fg-field">
-                <label>Attendance %</label>
-                <input type="number" min="0" max="100" value={attendanceText} onChange={(e) => setAttendanceText(e.target.value)} />
+                <label htmlFor="student-attendance">Attendance %</label>
+                <input id="student-attendance" type="number" min="0" max="100" value={attendanceText} onChange={(e) => setAttendanceText(e.target.value)} />
               </div>
               <div className="fg-field wide">
-                <label>Marks by subject</label>
-                <textarea rows={5} value={marksText} onChange={(e) => setMarksText(e.target.value)} placeholder="Mathematics: 78&#10;DSA: 84" />
+                <label htmlFor="student-marks">Marks by subject</label>
+                <textarea id="student-marks" rows={5} value={marksText} onChange={(e) => setMarksText(e.target.value)} placeholder={'Mathematics: 78\nDSA: 84'} />
               </div>
             </div>
             {profile && <div className="fg-report"><strong>Report: </strong>{profile.reportSummary}</div>}
-            {error && data && <div className="fg-error">{error}</div>}
-            {saveMessage && <div className="fg-success">{saveMessage}</div>}
+            {error && data && <div className="fg-error" role="alert">{error}</div>}
+            {saveMessage && <div className="fg-success" role="status">{saveMessage}</div>}
             <button className="fg-btn-primary" type="submit" disabled={isSaving}>{isSaving ? 'Saving...' : 'Save student profile'}</button>
           </form>
         )}
-      </div>
+      </section>
 
     </div>
   )

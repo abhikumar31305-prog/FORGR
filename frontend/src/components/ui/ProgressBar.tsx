@@ -13,17 +13,26 @@ export function ProgressBar({
   showValue = true,
   color,
 }: ProgressBarProps) {
-  const percentage = Math.min(100, Math.max(0, (value / max) * 100))
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 100
+  const safeValue = Number.isFinite(value) ? value : 0
+  const percentage = Math.min(100, Math.max(0, (safeValue / safeMax) * 100))
 
   return (
-    <div style={{ margin: '0.4rem 0' }}>
+    <div className="ui-progress">
       {label || showValue ? (
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', marginBottom: '0.25rem' }}>
+        <div className="ui-progress-heading">
           {label ? <span>{label}</span> : <span />}
           {showValue ? <span className="subtle">{Math.round(percentage)}%</span> : null}
         </div>
       ) : null}
-      <div className="progress-bar">
+      <div
+        className="progress-bar"
+        role="progressbar"
+        aria-label={label || 'Progress'}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(percentage)}
+      >
         <div
           className="progress-bar-fill"
           style={{

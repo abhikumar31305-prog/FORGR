@@ -11,18 +11,18 @@ interface StatCardProps {
 
 export function StatCard({ title, value, subtitle, trend, badge }: StatCardProps) {
   return (
-    <article className="card">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div className="stat-title">{title}</div>
+    <article className="card ui-stat-card">
+      <div className="ui-stat-heading">
+        <h3 className="stat-title">{title}</h3>
         {badge ? <span className="chip chip-soft" style={{ fontSize: '0.7rem', padding: '0.15rem 0.45rem' }}>{badge}</span> : null}
       </div>
-      <div className="stat-value">{value}</div>
+      <p className="stat-value">{value}</p>
       {trend ? (
-        <div style={{ fontSize: '0.78rem', marginTop: '0.2rem', color: trend.direction === 'up' ? 'var(--teal)' : trend.direction === 'down' ? 'var(--danger)' : 'var(--muted)' }}>
+        <div className={`ui-stat-trend ${trend.direction}`}>
           {trend.direction === 'up' ? '↑ ' : trend.direction === 'down' ? '↓ ' : '• '}{trend.value}
         </div>
       ) : null}
-      {subtitle ? <p className="subtle stat-subtitle" style={{ marginTop: '0.2rem' }}>{subtitle}</p> : null}
+      {subtitle ? <p className="subtle stat-subtitle">{subtitle}</p> : null}
     </article>
   )
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Award, BookmarkCheck, Code2, Download, Users } from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -8,11 +9,58 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { SectionCard } from '../../components/ui/SectionCard'
-import { StatCard } from '../../components/ui/StatCard'
+import {
+  ChartCard,
+  EmptyState,
+  ErrorState,
+  FormField,
+  MetricCard,
+  PageHeader,
+  SearchInput,
+  SectionCard,
+  SkeletonLoader,
+  StatusBadge,
+} from '../../components/ui'
 import { getRecruiterDashboardData } from '../../services/dashboardApi'
 import { getStudents } from '../../services/studentsApi'
 import type { RecruiterCandidateRow, RecruiterDashboardData, Student } from '../../types/domain'
+
+function probTone(prob: string) {
+  const p = prob.toLowerCase()
+  if (p === 'high') return 'success'
+  if (p === 'medium') return 'warning'
+  return 'danger'
+}
+
+function exportShortlistCsv(candidates: RecruiterCandidateRow[], shortlist: Set<string>) {
+  const rows = shortlist.size > 0 ? candidates.filter((c) => shortlist.has(c.student_id)) : candidates
+  const headers = ['Student ID', 'Name', 'Department', 'Year', 'CGPA', 'Employability', 'Coding Score', 'Projects', 'Certifications', 'GitHub Score', 'Placement Probability']
+  const csv = [
+    headers,
+    ...rows.map((c) => [
+      c.student_id,
+      c.name,
+      c.department,
+      c.year,
+      c.cgpa?.toFixed(2) ?? '',
+      c.employability_score.toFixed(1),
+      c.coding_score,
+      c.projects,
+      c.certifications,
+      c.github_score,
+      c.placement_probability,
+    ]),
+  ]
+    .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+    .join('\n')
+
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = shortlist.size > 0 ? 'forgr-recruiter-shortlist.csv' : 'forgr-recruiter-candidates.csv'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
 
 export function RecruiterDashboardPage() {
   const [allStudents, setAllStudents] = useState<Student[]>([])
@@ -39,8 +87,7 @@ export function RecruiterDashboardPage() {
         setAllStudents(loadedStudents)
         setData(dashboardData)
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to load recruiter dashboard.'
-        setError(message)
+        setError(err instanceof Error ? err.message : 'Failed to load recruiter dashboard.')
       } finally {
         setIsLoading(false)
       }
@@ -55,14 +102,16 @@ export function RecruiterDashboardPage() {
 
   const filteredCandidates = useMemo(() => {
     if (!data) return []
+    const q = searchQuery.trim().toLowerCase()
     return data.candidates.filter((c) => {
       const branchMatch = branchFilter === 'all' || c.department === branchFilter
       const cgpaMatch = !minCgpa || (c.cgpa ?? 0) >= Number(minCgpa)
       const empMatch = !minEmployability || c.employability_score >= Number(minEmployability)
       const searchMatch =
-        !searchQuery ||
-        c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        c.student_id.toLowerCase().includes(searchQuery.toLowerCase())
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        c.student_id.toLowerCase().includes(q) ||
+        c.department.toLowerCase().includes(q)
       return branchMatch && cgpaMatch && empMatch && searchMatch
     })
   }, [branchFilter, data, minCgpa, minEmployability, searchQuery])
@@ -85,70 +134,113 @@ export function RecruiterDashboardPage() {
   }
 
   if (isLoading) {
-    return <div className="loading">Loading recruiter dashboard...</div>
+    return (
+      <div className="ds-stack">
+        <SkeletonLoader type="card" />
+        <div className="ds-grid-4">
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+        </div>
+        <SkeletonLoader type="card" />
+      </div>
+    )
   }
 
   if (error || !data) {
-    return <div className="error">{error || 'Unknown dashboard error.'}</div>
+    return <ErrorState title="Unable to load recruiter dashboard" message={error || 'Unknown dashboard error.'} />
   }
 
   return (
-    <div className="grid stagger">
-      <header className="dashboard-hero">
-        <p className="eyebrow">Recruiter Dashboard</p>
-        <h2 className="headline" style={{ fontSize: '1.8rem' }}>
-          Candidate Browser
-        </h2>
-        <p className="subtle">
-          Browse candidate profiles, filter by criteria, and build your shortlist.
-        </p>
-      </header>
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Recruiter Talent Workspace"
+        title="Verified Candidate Browser"
+        subtitle="Evaluate verified technical skills, GitHub proof, and academic standing to build your hiring shortlist."
+        actions={
+          <button
+            type="button"
+            className="ds-btn ds-btn-secondary"
+            onClick={() => exportShortlistCsv(filteredCandidates, shortlist)}
+            disabled={filteredCandidates.length === 0}
+          >
+            <Download size={15} />
+            {shortlist.size > 0 ? `Export shortlist (${shortlist.size})` : 'Export candidates CSV'}
+          </button>
+        }
+      />
 
-      <section className="grid kpi">
-        <StatCard title="Total Candidates" value={data.totalCandidates} />
-        <StatCard title="Avg CGPA" value={data.avgCgpa.toFixed(2)} />
-        <StatCard title="Avg Employability" value={data.avgEmployability.toFixed(1)} subtitle="Out of 100" />
-        <StatCard title="Shortlisted" value={shortlist.size} subtitle="Your selection" />
+      <section className="ds-grid-4" aria-label="Talent pool metrics">
+        <MetricCard
+          label="Total Candidates"
+          value={data.totalCandidates.toLocaleString()}
+          delta="Available talent pool"
+          accent="var(--tempered)"
+          icon={<Users size={16} />}
+        />
+        <MetricCard
+          label="Average CGPA"
+          value={data.avgCgpa.toFixed(2)}
+          unit="/10"
+          delta="Academic baseline"
+          accent="var(--patina)"
+          icon={<Award size={16} />}
+        />
+        <MetricCard
+          label="Avg Employability"
+          value={data.avgEmployability.toFixed(1)}
+          unit="/100"
+          delta="Readiness index"
+          accent="var(--amber)"
+          icon={<Code2 size={16} />}
+        />
+        <MetricCard
+          label="Shortlisted"
+          value={shortlist.size}
+          delta="Selected for review"
+          deltaTone={shortlist.size > 0 ? 'up' : 'flat'}
+          accent="var(--ember)"
+          icon={<BookmarkCheck size={16} />}
+        />
       </section>
 
-      <section className="grid two">
-        <SectionCard title="Top Skills (Cohort Averages)">
-          <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={topSkillsChart}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
-              <XAxis dataKey="name" stroke="var(--muted)" tick={{ fontSize: 10 }} />
-              <YAxis domain={[0, 100]} stroke="var(--muted)" tick={{ fontSize: 12 }} />
+      <section className="ds-grid-2">
+        <ChartCard title="Top Skills (Cohort Averages)" subtitle="Mean verified technical proficiency across the talent pool">
+          <ResponsiveContainer width="100%" height={250}>
+            <BarChart data={topSkillsChart} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 10 }} />
+              <YAxis domain={[0, 100]} stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 11 }} />
               <Tooltip
-                contentStyle={{ background: 'var(--paper)', border: '1px solid var(--line)', borderRadius: 10, color: 'var(--ink)' }}
+                contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }}
               />
-              <Bar dataKey="avg" fill="#7c8cf8" radius={[6, 6, 0, 0]} name="Avg Score" />
+              <Bar dataKey="avg" fill="#5FA8C4" radius={[5, 5, 0, 0]} name="Avg Score" />
             </BarChart>
           </ResponsiveContainer>
-        </SectionCard>
+        </ChartCard>
 
-        <SectionCard title="Filters">
-          <div className="grid" style={{ gap: '0.7rem' }}>
-            <div className="field">
-              <span>Search</span>
-              <input
-                type="text"
-                placeholder="Name or student ID..."
+        <SectionCard title="Talent Filters" subtitle="Narrow candidates by department, CGPA floor, or readiness score.">
+          <div style={{ display: 'grid', gap: 14 }}>
+            <FormField label="Search" htmlFor="recruiter-search">
+              <SearchInput
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={setSearchQuery}
+                placeholder="Name, student ID, or branch..."
+                ariaLabel="Search candidates"
               />
-            </div>
-            <div className="form-grid narrow">
-              <div className="field">
-                <span>Branch</span>
-                <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
+            </FormField>
+            <div className="ds-grid-3">
+              <FormField label="Branch" htmlFor="recruiter-branch">
+                <select id="recruiter-branch" value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
                   {branches.map((b) => (
                     <option key={b} value={b}>{b === 'all' ? 'All branches' : b}</option>
                   ))}
                 </select>
-              </div>
-              <div className="field">
-                <span>Min CGPA</span>
+              </FormField>
+              <FormField label="Min CGPA" htmlFor="recruiter-cgpa">
                 <input
+                  id="recruiter-cgpa"
                   type="number"
                   min="0"
                   max="10"
@@ -157,10 +249,10 @@ export function RecruiterDashboardPage() {
                   value={minCgpa}
                   onChange={(e) => setMinCgpa(e.target.value)}
                 />
-              </div>
-              <div className="field">
-                <span>Min Employability</span>
+              </FormField>
+              <FormField label="Min Employability" htmlFor="recruiter-emp">
                 <input
+                  id="recruiter-emp"
                   type="number"
                   min="0"
                   max="100"
@@ -168,120 +260,139 @@ export function RecruiterDashboardPage() {
                   value={minEmployability}
                   onChange={(e) => setMinEmployability(e.target.value)}
                 />
-              </div>
+              </FormField>
             </div>
-            <p className="subtle">{filteredCandidates.length} candidates match your criteria</p>
+            <p className="fg-cap" style={{ margin: 0 }}>
+              {filteredCandidates.length.toLocaleString()} candidates match your criteria
+            </p>
           </div>
         </SectionCard>
       </section>
 
-      <SectionCard title={`Candidates (${filteredCandidates.length})`}>
+      <SectionCard
+        title={`Candidates (${filteredCandidates.length})`}
+        subtitle="Click a candidate card to inspect their verified skill breakdown and portfolio."
+      >
         {!filteredCandidates.length ? (
-          <div className="empty">No candidates match your filters.</div>
+          <EmptyState
+            title="No matching candidates"
+            description="Adjust your CGPA, employability, or branch filters to view more candidates."
+          />
         ) : (
           <div className="candidate-grid">
-            {filteredCandidates.slice(0, 30).map((c) => (
-              <article
-                key={c.student_id}
-                className={`candidate-card card ${shortlist.has(c.student_id) ? 'shortlisted' : ''}`}
-                onClick={() => setSelectedCandidate(selectedCandidate?.student_id === c.student_id ? null : c)}
-              >
-                <div className="candidate-header">
-                  <div>
-                    <h4 className="candidate-name">{c.name}</h4>
-                    <p className="subtle" style={{ margin: 0, fontSize: '0.82rem' }}>
-                      {c.department} · Year {c.year}
-                    </p>
+            {filteredCandidates.slice(0, 30).map((c) => {
+              const isShortlisted = shortlist.has(c.student_id)
+              const isSelected = selectedCandidate?.student_id === c.student_id
+              return (
+                <article
+                  key={c.student_id}
+                  className={`candidate-card card ${isShortlisted ? 'shortlisted' : ''}`}
+                  style={isSelected ? { borderColor: 'var(--accent)' } : undefined}
+                  onClick={() => setSelectedCandidate(isSelected ? null : c)}
+                >
+                  <div className="candidate-header">
+                    <div>
+                      <h4 className="candidate-name">{c.name}</h4>
+                      <p className="subtle" style={{ margin: 0, fontSize: '0.82rem' }}>
+                        {c.department} · Year {c.year}
+                      </p>
+                    </div>
+                    <button
+                      className={`ds-btn ds-btn-sm ${isShortlisted ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+                      onClick={(e) => { e.stopPropagation(); toggleShortlist(c.student_id) }}
+                      type="button"
+                    >
+                      {isShortlisted ? '★ Shortlisted' : '☆ Shortlist'}
+                    </button>
                   </div>
-                  <button
-                    className={`btn ${shortlist.has(c.student_id) ? 'btn-primary' : 'btn-ghost'}`}
-                    style={{ padding: '0.35rem 0.6rem', fontSize: '0.78rem' }}
-                    onClick={(e) => { e.stopPropagation(); toggleShortlist(c.student_id) }}
-                    type="button"
-                  >
-                    {shortlist.has(c.student_id) ? '★ Listed' : '☆ Shortlist'}
-                  </button>
-                </div>
 
-                <div className="candidate-stats">
-                  <div className="candidate-stat">
-                    <span className="stat-title">CGPA</span>
-                    <span className="stat-value-sm">{c.cgpa?.toFixed(2) ?? '—'}</span>
+                  <div className="candidate-stats ds-tabular">
+                    <div className="candidate-stat">
+                      <span className="stat-title">CGPA</span>
+                      <span className="stat-value-sm">{c.cgpa?.toFixed(2) ?? '—'}</span>
+                    </div>
+                    <div className="candidate-stat">
+                      <span className="stat-title">Employability</span>
+                      <span className="stat-value-sm">{c.employability_score.toFixed(1)}</span>
+                    </div>
+                    <div className="candidate-stat">
+                      <span className="stat-title">Coding</span>
+                      <span className="stat-value-sm">{c.coding_score}</span>
+                    </div>
+                    <div className="candidate-stat">
+                      <span className="stat-title">Projects</span>
+                      <span className="stat-value-sm">{c.projects}</span>
+                    </div>
                   </div>
-                  <div className="candidate-stat">
-                    <span className="stat-title">Employability</span>
-                    <span className="stat-value-sm">{c.employability_score.toFixed(1)}</span>
-                  </div>
-                  <div className="candidate-stat">
-                    <span className="stat-title">Coding</span>
-                    <span className="stat-value-sm">{c.coding_score}</span>
-                  </div>
-                  <div className="candidate-stat">
-                    <span className="stat-title">Projects</span>
-                    <span className="stat-value-sm">{c.projects}</span>
-                  </div>
-                </div>
 
-                <div className="candidate-footer">
-                  <span className="chip chip-ghost">{c.certifications} certs</span>
-                  <span className="chip chip-ghost">GitHub: {c.github_score}</span>
-                  <span className={`pill ${c.placement_probability.toLowerCase()}`}>
-                    {c.placement_probability}
-                  </span>
-                </div>
-              </article>
-            ))}
+                  <div className="candidate-footer">
+                    <StatusBadge tone="neutral">{c.certifications} certs</StatusBadge>
+                    <StatusBadge tone="info">GitHub: {c.github_score}</StatusBadge>
+                    <StatusBadge tone={probTone(c.placement_probability)}>{c.placement_probability}</StatusBadge>
+                  </div>
+                </article>
+              )
+            })}
           </div>
         )}
         {filteredCandidates.length > 30 && (
-          <p className="subtle" style={{ textAlign: 'center', marginTop: '0.8rem' }}>
+          <p className="fg-cap" style={{ textAlign: 'center', marginTop: 12 }}>
             Showing 30 of {filteredCandidates.length} candidates
           </p>
         )}
       </SectionCard>
 
       {selectedCandidate && (
-        <SectionCard title={`Profile: ${selectedCandidate.name}`}>
-          <div className="detail-panel">
-            <div className="grid kpi">
-              <StatCard title="CGPA" value={selectedCandidate.cgpa?.toFixed(2) ?? '—'} />
-              <StatCard title="Employability" value={selectedCandidate.employability_score.toFixed(1)} />
-              <StatCard title="Coding Score" value={selectedCandidate.coding_score} />
-              <StatCard title="GitHub Score" value={selectedCandidate.github_score} />
+        <SectionCard
+          title={`Candidate Profile: ${selectedCandidate.name}`}
+          subtitle={`${selectedCandidate.student_id} · ${selectedCandidate.department} · Year ${selectedCandidate.year}`}
+          action={
+            <button type="button" className="ds-btn ds-btn-ghost ds-btn-sm" onClick={() => setSelectedCandidate(null)}>
+              Close
+            </button>
+          }
+        >
+          <div className="detail-panel" style={{ display: 'grid', gap: 18 }}>
+            <div className="ds-grid-4">
+              <MetricCard label="CGPA" value={selectedCandidate.cgpa?.toFixed(2) ?? '—'} accent="var(--tempered)" />
+              <MetricCard label="Employability" value={selectedCandidate.employability_score.toFixed(1)} unit="/100" accent="var(--patina)" />
+              <MetricCard label="Coding Score" value={selectedCandidate.coding_score} accent="var(--amber)" />
+              <MetricCard label="GitHub Score" value={selectedCandidate.github_score} accent="var(--ember)" />
             </div>
 
-            <div className="grid two">
+            <div className="ds-grid-2">
               <div>
-                <h4>Skills</h4>
+                <h4 style={{ margin: '0 0 10px' }}>Verified Skill Profile</h4>
                 {Object.keys(selectedCandidate.skills).length > 0 ? (
                   <ResponsiveContainer width="100%" height={220}>
                     <BarChart data={Object.entries(selectedCandidate.skills).map(([name, score]) => ({ name, score }))}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
-                      <XAxis dataKey="name" stroke="var(--muted)" tick={{ fontSize: 10 }} />
-                      <YAxis domain={[0, 100]} stroke="var(--muted)" tick={{ fontSize: 12 }} />
-                      <Bar dataKey="score" fill="#2fd4c4" radius={[6, 6, 0, 0]} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                      <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 10 }} />
+                      <YAxis domain={[0, 100]} stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 11 }} />
+                      <Tooltip
+                        contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }}
+                      />
+                      <Bar dataKey="score" fill="#5FA37F" radius={[5, 5, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 ) : (
-                  <p className="subtle">No skill data available.</p>
+                  <EmptyState title="No skill breakdown" description="No skill data available for this candidate." />
                 )}
               </div>
 
               <div>
-                <h4>Verified Portfolio & Credentials</h4>
-                <div className="detail-chips">
-                  <span className="chip chip-soft" style={{ background: 'rgba(95,163,127,0.15)', color: '#5FA37F' }}>✓ {selectedCandidate.projects} Verified Projects</span>
-                  <span className="chip chip-soft" style={{ background: 'rgba(95,163,127,0.15)', color: '#5FA37F' }}>✓ {selectedCandidate.certifications} Proof Certs</span>
-                  <span className="chip chip-soft">GitHub Score: {selectedCandidate.github_score}</span>
-                </div>
-                <div style={{ marginTop: '1rem' }}>
-                  <p className="subtle">
-                    Branch: {selectedCandidate.department} · Year {selectedCandidate.year}
-                  </p>
-                  <span className={`pill ${selectedCandidate.placement_probability.toLowerCase()}`} style={{ marginTop: '0.5rem' }}>
+                <h4 style={{ margin: '0 0 10px' }}>Verified Portfolio & Credentials</h4>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                  <StatusBadge tone="success">{selectedCandidate.projects} Verified Projects</StatusBadge>
+                  <StatusBadge tone="success">{selectedCandidate.certifications} Proof Certs</StatusBadge>
+                  <StatusBadge tone="info">GitHub Score: {selectedCandidate.github_score}</StatusBadge>
+                  <StatusBadge tone={probTone(selectedCandidate.placement_probability)}>
                     Placement: {selectedCandidate.placement_probability}
-                  </span>
+                  </StatusBadge>
                 </div>
+                <p className="fg-cap">
+                  Department: {selectedCandidate.department} · Cohort Year {selectedCandidate.year}
+                </p>
               </div>
             </div>
           </div>

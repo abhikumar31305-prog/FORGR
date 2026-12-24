@@ -10,6 +10,7 @@ import {
 } from '../../services/bulkImportApi'
 import { SectionCard } from '../../components/ui/SectionCard'
 import { StatCard } from '../../components/ui/StatCard'
+import { PageHeader } from '../../components/ui'
 
 interface CategoryMeta {
   type: BulkDatasetType
@@ -210,20 +211,22 @@ export function AdminBulkImportPage() {
   }
 
   return (
-    <div className="grid stagger" style={{ gap: '1.5rem' }}>
-      {/* ── Page Header ── */}
-      <header className="dashboard-hero" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <p className="eyebrow">Enterprise Data Ingestion & ML Pipeline</p>
-          <h1 className="headline" style={{ fontSize: '2.2rem', margin: '0.2rem 0' }}>Bulk Data Import</h1>
-          <p className="subtle" style={{ fontSize: '0.95rem' }}>Add a new dataset or merge updates into the live database.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center' }}>
-          <Link to="/admin/import-history" className="button" style={{ border: '1px solid var(--border)', background: 'var(--surface-subtle)', color: 'var(--text)', borderRadius: '8px', padding: '0.5rem 1.1rem' }}>
-            📋 Import History
-          </Link>
-        </div>
-      </header>
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Enterprise Data Ingestion & ML Pipeline"
+        title="Bulk Data Import"
+        subtitle="Upload, validate, map columns, and merge institutional CSV datasets into the live database."
+        actions={
+          <>
+            <Link to="/admin/import-history" className="ds-btn ds-btn-secondary">
+              Import History
+            </Link>
+            <Link to="/admin" className="ds-btn ds-btn-secondary">
+              Admin Dashboard
+            </Link>
+          </>
+        }
+      />
 
       {/* ── Category Selector Grid ── */}
       <SectionCard title="1. Select Import Category" subtitle="Choose the institutional data domain you are uploading:">

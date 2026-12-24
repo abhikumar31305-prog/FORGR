@@ -1,5 +1,5 @@
 import { NavLink, useNavigate, useLocation } from 'react-router-dom'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useAuth } from '../../context/useAuth'
 import { ThemeToggle } from '../ui/ThemeToggle'
 import { UpdatePasswordModal } from '../auth/UpdatePasswordModal'
@@ -15,16 +15,14 @@ import {
   Settings,
   LogOut,
   Search,
-  Bell,
-  CircleHelp,
   ChevronsLeft,
   ChevronsRight,
   Menu,
   Building2,
   X,
-  ChevronDown,
   KeyRound,
   Users,
+  ShieldCheck,
 } from 'lucide-react'
 
 /* ── Helpers ────────────────────────────────────────────────────── */
@@ -45,13 +43,13 @@ function getNavItems(role: Role): NavEntry[] {
   if (role === 'admin') {
     return [
       { label: 'Overview', href: '/admin', icon: LayoutDashboard, group: 'Workspace' as const },
-      { label: 'Students', href: '/admin', icon: Users, group: 'Workspace' as const },
       { label: 'Bulk Import', href: '/admin/bulk-import', icon: Upload, group: 'Data' as const },
       { label: 'Import History', href: '/admin/import-history', icon: History, group: 'Data' as const },
       { label: 'Academics', href: '/features/academics', icon: GraduationCap, group: 'Data' as const },
       { label: 'Attendance', href: '/features/attendance', icon: Clock3, group: 'Data' as const },
       { label: 'Placement Readiness', href: '/features/placement', icon: BriefcaseBusiness, group: 'Workspace' as const },
       { label: 'Risk & Alerts', href: '/features/risk', icon: AlertTriangle, group: 'Workspace' as const },
+      { label: 'Audit Logs', href: '/admin/audit-logs', icon: ShieldCheck, group: 'System' as const },
     ]
   }
 
@@ -101,7 +99,7 @@ function getNavItems(role: Role): NavEntry[] {
 }
 
 function getInitials(name: string) {
-  return name
+  return (name || 'FORGR')
     .split(' ')
     .map((w) => w[0])
     .join('')
@@ -132,15 +130,49 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchActiveIndex, setSearchActiveIndex] = useState(0)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setProfileMenuOpen(false)
+        setSearchQuery('')
+        setSearchOpen((open) => !open)
+      }
+      if (event.key === 'Escape') {
+        setSearchOpen(false)
+        setProfileMenuOpen(false)
+        setMobileNavOpen(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
 
   if (!session) return null
 
   const navItems = getNavItems(session.role)
-  const initials = getInitials(session.name)
+  const searchNavItems = [...navItems, {
+    label: 'Settings',
+    href: '/features/settings',
+    icon: Settings,
+    group: 'System' as const,
+  }]
+  const filteredNavItems = searchNavItems.filter((item) =>
+    item.label.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+  )
+  const clampedSearchIndex = filteredNavItems.length > 0
+    ? Math.min(searchActiveIndex, filteredNavItems.length - 1)
+    : 0
+  const initials = getInitials(session.name || session.email)
   const roleLabel = getRoleLabel(session.role)
 
   const onLogout = () => {
+    setProfileMenuOpen(false)
     logout()
     navigate('/login')
   }
@@ -160,9 +192,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
     'Overview'
 
   const groups = ['Workspace', 'Data', 'System'] as const
+  const workspaceLabel = session.role === 'super_admin' ? 'Platform workspace' : 'Institution workspace'
 
   return (
     <div className={`layout saas-layout${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
+      <a className="skip-link" href="#main-content">Skip to content</a>
       {mobileNavOpen && <button type="button" className="mobile-nav-backdrop" aria-label="Close navigation" onClick={closeMobileNav} />}
       <aside className={`sidebar saas-sidebar${mobileNavOpen ? ' mobile-open' : ''}`}>
         <div className="saas-brand-row">
@@ -170,35 +204,44 @@ export function AppLayout({ children }: { children: ReactNode }) {
             <span className="saas-brand-mark">F</span>
             <span className="saas-brand-name">FORGR</span>
           </NavLink>
-          <button type="button" className="sidebar-collapse" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+          <button
+            type="button"
+            className="sidebar-collapse"
+            onClick={() => setSidebarCollapsed((value) => !value)}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="primary-navigation"
+          >
             {sidebarCollapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
+          </button>
+          <button type="button" className="mobile-nav-close" onClick={closeMobileNav} aria-label="Close navigation menu">
+            <X size={18} />
           </button>
         </div>
 
-        <button type="button" className="workspace-switcher">
+        <div className="workspace-switcher" role="group" aria-label={workspaceLabel}>
           <span className="workspace-icon"><Building2 size={16} /></span>
           <span className="workspace-copy">
-            <span>FORGR Workspace</span>
-            <small>Institution portal</small>
+            <span>FORGR</span>
+            <small>{workspaceLabel}</small>
           </span>
-          <ChevronDown size={14} className="workspace-chevron" />
-        </button>
+        </div>
 
-        <nav className="saas-nav" aria-label="Primary navigation">
+        <nav className="saas-nav" id="primary-navigation" aria-label="Primary navigation">
           {groups.map((group) => {
             const items = navItems.filter((item) => item.group === group)
-            if (!items.length || (group === 'System' && items.length === 0)) return null
+            if (!items.length) return null
             return (
               <div className="saas-nav-group" key={group}>
                 <div className="saas-nav-label">{group}</div>
                 {items.map((item) => {
                   const Icon = item.icon
-                  const active = location.pathname === item.href
                   return (
                     <NavLink
                       key={`${item.label}-${item.href}`}
+                      end
                       to={item.href}
-                      className={`saas-nav-item${active ? ' active' : ''}`}
+                      className={({ isActive }) => `saas-nav-item${isActive ? ' active' : ''}`}
                       onClick={closeMobileNav}
                       title={sidebarCollapsed ? item.label : undefined}
                     >
@@ -212,7 +255,13 @@ export function AppLayout({ children }: { children: ReactNode }) {
           })}
           <div className="saas-nav-group">
             <div className="saas-nav-label">Account</div>
-            <NavLink to="/features/settings" className={`saas-nav-item${location.pathname === '/features/settings' ? ' active' : ''}`} onClick={closeMobileNav} title={sidebarCollapsed ? 'Settings' : undefined}>
+            <NavLink
+              to="/features/settings"
+              end
+              className={({ isActive }) => `saas-nav-item${isActive ? ' active' : ''}`}
+              onClick={closeMobileNav}
+              title={sidebarCollapsed ? 'Settings' : undefined}
+            >
               <Settings size={18} strokeWidth={1.8} />
               <span>Settings</span>
             </NavLink>
@@ -220,68 +269,109 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="saas-sidebar-footer">
-          <button type="button" className="saas-profile" onClick={() => setProfileMenuOpen((value) => !value)} aria-expanded={profileMenuOpen}>
+          <button
+            type="button"
+            className="saas-profile"
+            onClick={() => setProfileMenuOpen((value) => !value)}
+            aria-expanded={profileMenuOpen}
+            aria-haspopup="menu"
+          >
             <span className="saas-avatar">{initials}</span>
             <span className="saas-profile-copy">
-              <strong>{session.name}</strong>
+              <strong>{session.name || session.email}</strong>
               <small>{roleLabel}</small>
             </span>
-            <ChevronDown size={14} />
           </button>
           {profileMenuOpen && (
-            <div className="saas-profile-menu">
-              <button type="button" onClick={() => setIsPasswordModalOpen(true)}><KeyRound size={15} /> Change password</button>
-              <button type="button" onClick={onLogout}><LogOut size={15} /> Sign out</button>
+            <div className="saas-profile-menu" role="menu">
+              <button type="button" role="menuitem" onClick={() => { setProfileMenuOpen(false); setIsPasswordModalOpen(true) }}><KeyRound size={15} /> Change password</button>
+              <button type="button" role="menuitem" onClick={onLogout}><LogOut size={15} /> Sign out</button>
             </div>
           )}
         </div>
       </aside>
 
-      <main className="main saas-main">
+      <main className="main saas-main" id="main-content" tabIndex={-1}>
         <header className="saas-topbar">
           <div className="saas-topbar-left">
-            <button type="button" className="mobile-menu-button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation">
+            <button
+              type="button"
+              className="mobile-menu-button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              aria-expanded={mobileNavOpen}
+              aria-controls="primary-navigation"
+            >
               <Menu size={19} />
             </button>
             <div className="saas-breadcrumb">
               <span>FORGR</span>
               <span>/</span>
-              <strong>{pageTitle}</strong>
+              <h1>{pageTitle}</h1>
             </div>
           </div>
           <div className="saas-topbar-actions">
-            <button type="button" className="saas-search" onClick={() => setSearchOpen(true)}>
+            <button
+              type="button"
+              className="saas-search"
+              onClick={() => { setSearchQuery(''); setSearchOpen(true) }}
+              aria-label="Quick navigation"
+              aria-haspopup="dialog"
+              aria-expanded={searchOpen}
+            >
               <Search size={16} />
-              <span>Search</span>
+              <span>Quick navigation</span>
               <kbd>Ctrl K</kbd>
-            </button>
-            <button type="button" className="saas-icon-button" aria-label="Help and support" title="Help and support">
-              <CircleHelp size={18} />
-            </button>
-            <button type="button" className="saas-icon-button notification-button" aria-label="Notifications" title="Notifications">
-              <Bell size={18} />
-              <span className="notification-dot" />
             </button>
             <ThemeToggle />
           </div>
         </header>
         {searchOpen && (
-          <div className="saas-search-overlay" role="dialog" aria-modal="true" aria-label="Global search">
+          <div className="saas-search-overlay" role="dialog" aria-modal="true" aria-label="Quick navigation">
             <button type="button" className="saas-search-backdrop" aria-label="Close search" onClick={() => setSearchOpen(false)} />
             <div className="saas-search-modal">
               <div className="saas-search-input">
                 <Search size={18} />
-                <input autoFocus placeholder="Search students, reports, settings..." />
+                <input
+                  autoFocus
+                  aria-label="Find a page"
+                  placeholder="Find a page..."
+                  value={searchQuery}
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value)
+                    setSearchActiveIndex(0)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowDown' && filteredNavItems.length > 0) {
+                      event.preventDefault()
+                      setSearchActiveIndex((prev) => (prev + 1) % filteredNavItems.length)
+                    } else if (event.key === 'ArrowUp' && filteredNavItems.length > 0) {
+                      event.preventDefault()
+                      setSearchActiveIndex((prev) => (prev - 1 + filteredNavItems.length) % filteredNavItems.length)
+                    } else if (event.key === 'Enter' && filteredNavItems[clampedSearchIndex]) {
+                      event.preventDefault()
+                      navigate(filteredNavItems[clampedSearchIndex].href)
+                      setSearchOpen(false)
+                    }
+                  }}
+                />
                 <button type="button" onClick={() => setSearchOpen(false)} aria-label="Close"><X size={16} /></button>
               </div>
               <div className="saas-search-results">
-                <span>Quick navigation</span>
-                {navItems.slice(0, 5).map((item) => (
-                  <NavLink key={item.label} to={item.href} onClick={() => setSearchOpen(false)}>
+                <span>Pages</span>
+                {filteredNavItems.map((item, idx) => (
+                  <NavLink
+                    key={item.label}
+                    to={item.href}
+                    onClick={() => setSearchOpen(false)}
+                    style={idx === clampedSearchIndex ? { background: 'var(--surface-subtle)' } : undefined}
+                  >
                     <item.icon size={16} />
-                    {item.label}
+                    <span style={{ flex: 1 }}>{item.label}</span>
+                    <small aria-hidden="true" style={{ color: 'var(--text-muted)', fontSize: '11px' }}>{item.group}</small>
                   </NavLink>
                 ))}
+                {filteredNavItems.length === 0 && <p className="saas-search-empty">No matching pages.</p>}
               </div>
             </div>
           </div>

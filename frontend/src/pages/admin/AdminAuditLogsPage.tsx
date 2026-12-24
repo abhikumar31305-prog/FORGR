@@ -1,8 +1,26 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Activity, FilePlus2, FileSpreadsheet, PenSquare } from 'lucide-react'
+import {
+  DataTable,
+  ErrorState,
+  FilterBar,
+  MetricCard,
+  PageHeader,
+  SearchInput,
+  SectionCard,
+  StatusBadge,
+  type DataTableColumn,
+} from '../../components/ui'
 import { getAdminAuditLogs, type AuditLogEntry } from '../../services/bulkImportApi'
-import { SectionCard } from '../../components/ui/SectionCard'
-import { StatCard } from '../../components/ui/StatCard'
+
+function actionTone(action: string) {
+  const a = action.toLowerCase()
+  if (a === 'import') return 'info'
+  if (a === 'create') return 'success'
+  if (a === 'delete') return 'danger'
+  return 'warning'
+}
 
 export function AdminAuditLogsPage() {
   const [logs, setLogs] = useState<AuditLogEntry[]>([])
@@ -30,17 +48,11 @@ export function AdminAuditLogsPage() {
     const fetchLogs = async () => {
       try {
         const records = await getAdminAuditLogs(150, actionFilter, tableFilter, '')
-        if (active) {
-          setLogs(records)
-        }
+        if (active) setLogs(records)
       } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : 'Failed to retrieve system audit logs.')
-        }
+        if (active) setError(err instanceof Error ? err.message : 'Failed to retrieve system audit logs.')
       } finally {
-        if (active) {
-          setIsLoading(false)
-        }
+        if (active) setIsLoading(false)
       }
     }
     void fetchLogs()
@@ -58,64 +70,125 @@ export function AdminAuditLogsPage() {
   const updateCount = logs.filter((l) => l.action.toLowerCase() === 'update').length
   const createCount = logs.filter((l) => l.action.toLowerCase() === 'create').length
 
-  return (
-    <div className="grid stagger" style={{ gap: '1.5rem' }}>
-      {/* ── Page Header ── */}
-      <header className="dashboard-hero" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <p className="eyebrow">Enterprise Compliance & Security</p>
-          <h1 className="headline" style={{ fontSize: '2.2rem', margin: '0.2rem 0' }}>Institutional Audit Trail</h1>
-          <p className="subtle" style={{ fontSize: '0.95rem' }}>Immutable logs of all administrative mutations, bulk imports, and record edits.</p>
-        </div>
-        <div style={{ display: 'flex', gap: '0.8rem', alignItems: 'center' }}>
-          <Link to="/admin/bulk-import" className="button" style={{ background: 'var(--accent)', color: '#FFFFFF', fontWeight: 700, borderRadius: '8px', border: 'none', padding: '0.5rem 1.1rem' }}>
-            Bulk Data Import
-          </Link>
-          <Link to="/admin" className="button" style={{ border: '1px solid var(--border)', background: 'var(--surface-subtle)', color: 'var(--text)', borderRadius: '8px', padding: '0.5rem 1.1rem' }}>
-            Admin Dashboard
-          </Link>
-        </div>
-      </header>
+  const columns: DataTableColumn<AuditLogEntry>[] = [
+    {
+      key: 'timestamp',
+      header: 'Timestamp',
+      sortable: true,
+      sortValue: (e) => e.created_at,
+      render: (entry) => (
+        <span style={{ whiteSpace: 'nowrap', color: 'var(--text-subtle)', fontSize: 12 }}>
+          {new Date(entry.created_at).toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: 'user',
+      header: 'Actor',
+      sortable: true,
+      sortValue: (e) => e.user_email,
+      render: (entry) => <strong>{entry.user_email}</strong>,
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      sortable: true,
+      sortValue: (e) => e.action,
+      render: (entry) => (
+        <StatusBadge tone={actionTone(entry.action)}>
+          {entry.action.toUpperCase()}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: 'table',
+      header: 'Resource',
+      sortable: true,
+      sortValue: (e) => e.table_name,
+      render: (entry) => <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{entry.table_name}</code>,
+    },
+    {
+      key: 'student',
+      header: 'Student ID',
+      sortable: true,
+      sortValue: (e) => e.student_id || '',
+      render: (entry) => entry.student_id || 'All / Master',
+    },
+    {
+      key: 'field',
+      header: 'Field',
+      render: (entry) => <span style={{ color: 'var(--text-subtle)' }}>{entry.field_changed || '—'}</span>,
+    },
+    {
+      key: 'old',
+      header: 'Old Value',
+      render: (entry) => (
+        <span
+          style={{ display: 'inline-block', maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-muted)' }}
+          title={entry.old_value || ''}
+        >
+          {entry.old_value || '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'new',
+      header: 'New Value',
+      render: (entry) => (
+        <span
+          style={{ display: 'inline-block', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#10b981' }}
+          title={entry.new_value || ''}
+        >
+          {entry.new_value || '—'}
+        </span>
+      ),
+    },
+  ]
 
-      <section className="grid kpi">
-        <StatCard title="Total Audited Events" value={logs.length.toString()} subtitle="Current filter view" />
-        <StatCard title="Bulk Imports Logged" value={importCount.toString()} subtitle="Batch ingestion events" />
-        <StatCard title="Record Updates" value={updateCount.toString()} subtitle="Field modifications" />
-        <StatCard title="New Entities Created" value={createCount.toString()} subtitle="Entity creations" />
+  return (
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Enterprise Compliance & Security"
+        title="Institutional Audit Trail"
+        subtitle="Immutable log of all administrative mutations, bulk imports, and student record updates."
+        actions={
+          <>
+            <Link to="/admin" className="ds-btn ds-btn-secondary">
+              Admin Dashboard
+            </Link>
+            <Link to="/admin/bulk-import" className="ds-btn ds-btn-primary">
+              Bulk Data Import
+            </Link>
+          </>
+        }
+      />
+
+      <section className="ds-grid-4" aria-label="Audit summary metrics">
+        <MetricCard label="Audited Events" value={logs.length.toLocaleString()} delta="Current filter view" accent="var(--tempered)" icon={<Activity size={16} />} />
+        <MetricCard label="Bulk Imports" value={importCount.toLocaleString()} delta="Batch ingestion events" accent="var(--amber)" icon={<FileSpreadsheet size={16} />} />
+        <MetricCard label="Record Updates" value={updateCount.toLocaleString()} delta="Field modifications" accent="var(--ember)" icon={<PenSquare size={16} />} />
+        <MetricCard label="Entities Created" value={createCount.toLocaleString()} delta="New records" accent="var(--patina)" icon={<FilePlus2 size={16} />} />
       </section>
 
-      {/* ── Filter Toolbar ── */}
-      <SectionCard title="Filter & Search Logs" subtitle="Filter by action type, table resource, or user email:">
-        <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-          <div style={{ flex: '1', minWidth: '220px' }}>
-            <input
-              type="text"
-              placeholder="Search user email or student ID..."
+      {error && <ErrorState message={error} onRetry={() => void loadLogs()} />}
+
+      <SectionCard title="Audit Event Log" subtitle="Filter by action type, target table, or actor email.">
+        <form onSubmit={handleSearchSubmit}>
+          <FilterBar meta={<span>{logs.length} events</span>}>
+            <SearchInput
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="input"
-              style={{ width: '100%', padding: '0.6rem 0.8rem', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface-subtle)', color: 'var(--text)' }}
+              onChange={setSearchQuery}
+              placeholder="Search user email or student ID..."
+              ariaLabel="Search audit logs"
             />
-          </div>
-          <div>
-            <select
-              value={actionFilter}
-              onChange={(e) => setActionFilter(e.target.value)}
-              style={{ padding: '0.6rem 1rem', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface-subtle)', color: 'var(--text)' }}
-            >
+            <select aria-label="Filter by action" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
               <option value="all">All Actions</option>
               <option value="import">Import</option>
               <option value="create">Create</option>
               <option value="update">Update</option>
               <option value="delete">Delete</option>
             </select>
-          </div>
-          <div>
-            <select
-              value={tableFilter}
-              onChange={(e) => setTableFilter(e.target.value)}
-              style={{ padding: '0.6rem 1rem', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface-subtle)', color: 'var(--text)' }}
-            >
+            <select aria-label="Filter by table" value={tableFilter} onChange={(e) => setTableFilter(e.target.value)}>
               <option value="all">All Tables</option>
               <option value="students">Students</option>
               <option value="academics">Academics</option>
@@ -126,97 +199,22 @@ export function AdminAuditLogsPage() {
               <option value="risk">Risk</option>
               <option value="unified">Unified</option>
             </select>
-          </div>
-          <button type="submit" className="button" style={{ background: 'var(--accent)', color: '#FFFFFF', fontWeight: 700, borderRadius: '8px', border: 'none', padding: '0.6rem 1.25rem' }}>
-            Search
-          </button>
+            <button type="submit" className="ds-btn ds-btn-primary ds-btn-sm">
+              Apply
+            </button>
+          </FilterBar>
         </form>
-      </SectionCard>
 
-      {error && (
-        <div style={{ padding: '1rem', borderRadius: '8px', background: 'rgba(240, 84, 106, 0.12)', border: '1px solid rgba(240, 84, 106, 0.3)', color: '#f0546a' }}>
-          ⚠️ {error}
-        </div>
-      )}
-
-      {/* ── Audit Logs Table ── */}
-      <SectionCard title="Audit Event Log" subtitle="Showing verified immutable operational audit entries:">
-        {isLoading ? (
-          <div className="loading" style={{ padding: '2rem' }}>Loading system audit trail...</div>
-        ) : logs.length === 0 ? (
-          <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-subtle)' }}>
-            <p style={{ margin: 0, fontSize: '1rem' }}>No audit events found matching the criteria.</p>
-          </div>
-        ) : (
-          <div style={{
-            overflowX: 'auto',
-            marginTop: '0.5rem',
-            width: '100%',
-            maxWidth: '100%',
-            boxSizing: 'border-box',
-            WebkitOverflowScrolling: 'touch',
-            borderRadius: '8px',
-            border: '1px solid var(--border)'
-          }}>
-            <table className="table" style={{ width: '100%', minWidth: '880px', fontSize: '0.84rem' }}>
-              <thead>
-                <tr>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Timestamp</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>User</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Action</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Target Table</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Student ID</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Field</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>Old Value</th>
-                  <th style={{ padding: '0.7rem', textAlign: 'left', color: 'var(--text-subtle)' }}>New Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map((entry) => (
-                  <tr key={entry.id} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
-                    <td style={{ padding: '0.7rem', color: 'var(--text-subtle)', whiteSpace: 'nowrap' }}>
-                      {new Date(entry.created_at).toLocaleString()}
-                    </td>
-                    <td style={{ padding: '0.7rem', fontWeight: 600 }}>{entry.user_email}</td>
-                    <td style={{ padding: '0.7rem' }}>
-                      <span
-                        style={{
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          padding: '2px 8px',
-                          borderRadius: '4px',
-                          background:
-                            entry.action.toLowerCase() === 'import'
-                              ? 'rgba(255, 107, 53, 0.15)'
-                              : entry.action.toLowerCase() === 'create'
-                              ? 'rgba(47, 212, 196, 0.15)'
-                              : 'rgba(242, 169, 59, 0.15)',
-                          color:
-                            entry.action.toLowerCase() === 'import'
-                              ? 'var(--accent)'
-                              : entry.action.toLowerCase() === 'create'
-                              ? 'var(--teal)'
-                              : '#f2a93b',
-                        }}
-                      >
-                        {entry.action.toUpperCase()}
-                      </span>
-                    </td>
-                    <td style={{ padding: '0.7rem', fontFamily: 'monospace' }}>{entry.table_name}</td>
-                    <td style={{ padding: '0.7rem', fontWeight: 600 }}>{entry.student_id || 'All / Master'}</td>
-                    <td style={{ padding: '0.7rem', color: 'var(--text-subtle)' }}>{entry.field_changed || '—'}</td>
-                    <td style={{ padding: '0.7rem', color: 'var(--text-muted)', maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.old_value || ''}>
-                      {entry.old_value || '—'}
-                    </td>
-                    <td style={{ padding: '0.7rem', color: 'var(--teal)', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.new_value || ''}>
-                      {entry.new_value || '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <DataTable
+          rows={logs}
+          columns={columns}
+          rowKey={(e) => String(e.id)}
+          ariaLabel="Institutional audit log"
+          isLoading={isLoading}
+          emptyTitle="No audit events found"
+          emptyDescription="No audit events match the selected action or table filters."
+          pageSize={20}
+        />
       </SectionCard>
     </div>
   )

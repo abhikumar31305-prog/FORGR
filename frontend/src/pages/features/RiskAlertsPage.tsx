@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, type FormEvent } from 'react'
 import { SectionCard } from '../../components/ui/SectionCard'
 import { StatCard } from '../../components/ui/StatCard'
+import { ErrorState, PageHeader, SkeletonLoader, StatusBadge, riskToTone } from '../../components/ui'
 import { useAuth } from '../../context/useAuth'
 import {
   getRisk,
@@ -157,38 +158,49 @@ export function RiskAlertsPage() {
     }
   }
 
-  if (isLoading) return <div className="loading">Analyzing student risk signals...</div>
+  if (isLoading) {
+    return (
+      <div className="ds-stack">
+        <SkeletonLoader type="card" />
+        <div className="ds-grid-4">
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+        </div>
+        <SkeletonLoader type="card" />
+      </div>
+    )
+  }
 
   const overall = risk?.overall_risk ?? 'Low'
   const isFacultyOrAdmin = session?.role === 'faculty' || session?.role === 'admin'
 
   return (
-    <div className="grid stagger">
-      <header className="dashboard-hero" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <p className="eyebrow">Risk Engine & Prescriptive Intelligence</p>
-          <h2 className="headline" style={{ fontSize: '1.8rem' }}>
-            Predictive Student Risk & Action Plan
-          </h2>
-          <p className="subtle">
-            Continuous machine learning risk monitoring, early dropout prevention, and prescriptive milestone roadmap.
-          </p>
-        </div>
-
-        {/* Student Selector for Faculty & Admin */}
-        {isFacultyOrAdmin && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--steel-2)', padding: '6px 12px', borderRadius: '10px', border: '1px solid var(--line-soft)' }}>
-            <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600 }}>Active Student:</span>
-            <input
-              type="text"
-              value={selectedStudentId}
-              onChange={(e) => setSelectedStudentId(e.target.value)}
-              placeholder="e.g. 1001"
-              style={{ width: '85px', padding: '4px 8px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '6px' }}
-            />
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Risk Engine & Prescriptive Intelligence"
+        title="Predictive Student Risk & Action Plan"
+        subtitle="Continuous ML risk monitoring, What-If scenario simulation, and AI-guided intervention roadmaps."
+        actions={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <StatusBadge tone={riskToTone(overall)} dot>Overall: {overall}</StatusBadge>
+            {isFacultyOrAdmin && (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600 }}>
+                <span>Student ID</span>
+                <input
+                  type="text"
+                  value={selectedStudentId}
+                  onChange={(e) => setSelectedStudentId(e.target.value)}
+                  placeholder="e.g. 1001"
+                  style={{ width: 92, minHeight: 36, padding: '0 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)' }}
+                />
+              </label>
+            )}
           </div>
-        )}
-      </header>
+        }
+      />
+      {error && !risk ? <ErrorState message={error} /> : null}
 
       {/* ── 1. PRIMARY RISK KPI GAUGES ── */}
       <section className="grid kpi">

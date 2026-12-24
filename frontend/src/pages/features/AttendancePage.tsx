@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { CalendarCheck2, CheckCircle2, Clock3, ShieldCheck } from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -11,9 +12,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { SectionCard } from '../../components/ui/SectionCard'
-import { StatCard } from '../../components/ui/StatCard'
-import { ProgressBar } from '../../components/ui/ProgressBar'
+import {
+  ChartCard,
+  EmptyState,
+  ErrorState,
+  FormField,
+  MetricCard,
+  PageHeader,
+  ProgressBar,
+  SectionCard,
+  SkeletonLoader,
+} from '../../components/ui'
 import { useAuth } from '../../context/useAuth'
 import { getAttendance, updateAttendance } from '../../services/featureApi'
 import type { AttendanceRecord } from '../../types/domain'
@@ -26,11 +35,10 @@ export function AttendancePage() {
   const [error, setError] = useState('')
   const [saveMessage, setSaveMessage] = useState('')
 
-  // Form state
-  const [semester, setSemester] = useState('1')
-  const [percentage, setPercentage] = useState('80')
-  const [attended, setAttended] = useState('120')
-  const [conducted, setConducted] = useState('150')
+  const [semester, setSemester] = useState('')
+  const [percentage, setPercentage] = useState('')
+  const [attended, setAttended] = useState('')
+  const [conducted, setConducted] = useState('')
 
   useEffect(() => {
     async function load() {
@@ -50,8 +58,8 @@ export function AttendancePage() {
           const latest = data[data.length - 1]
           setSemester(String(latest.semester))
           setPercentage(String(Math.round(latest.attendance_percentage)))
-          setAttended(String(latest.classes_attended ?? 120))
-          setConducted(String(latest.classes_conducted ?? 150))
+          setAttended(String(latest.classes_attended ?? ''))
+          setConducted(String(latest.classes_conducted ?? ''))
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load attendance records.')
@@ -92,11 +100,24 @@ export function AttendancePage() {
     }
   }
 
-  if (isLoading) return <div className="loading">Loading attendance analytics...</div>
+  if (isLoading) {
+    return (
+      <div className="ds-stack">
+        <SkeletonLoader type="card" />
+        <div className="ds-grid-4">
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+        </div>
+        <SkeletonLoader type="chart" />
+      </div>
+    )
+  }
 
   const latest = attendanceList.length ? attendanceList[attendanceList.length - 1] : null
-  const latestPct = latest ? Math.round(latest.attendance_percentage) : 0
-  const isLow = latestPct < 75
+  const latestPct = latest ? Math.round(latest.attendance_percentage) : null
+  const isLow = latestPct !== null && latestPct < 75
 
   const chartData = attendanceList.map((a) => ({
     label: `Sem ${a.semester}`,
@@ -106,97 +127,139 @@ export function AttendancePage() {
   }))
 
   return (
-    <div className="grid stagger">
-      <header className="dashboard-hero">
-        <p className="eyebrow">Attendance Tracker</p>
-        <h2 className="headline" style={{ fontSize: '1.8rem' }}>Attendance & Class Participation</h2>
-        <p className="subtle">Monitor semester attendance percentages and maintain eligibility threshold (&ge;75%).</p>
-      </header>
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Attendance Tracker"
+        title="Attendance & Class Participation"
+        subtitle="Monitor semester attendance percentages and maintain the institutional eligibility threshold (≥75%)."
+      />
 
-      <section className="grid kpi">
-        <StatCard title="Current Semester Attendance" value={`${latestPct}%`} subtitle={isLow ? '⚠️ Below 75% threshold' : 'Eligible for exams'} />
-        <StatCard title="Classes Attended" value={latest?.classes_attended ?? '—'} subtitle="Total attended" />
-        <StatCard title="Classes Conducted" value={latest?.classes_conducted ?? '—'} subtitle="Total held" />
-        <StatCard title="Attendance Status" value={isLow ? 'At Risk' : 'Satisfactory'} subtitle={isLow ? 'De-barment risk' : 'Clear'} />
+      {error && !attendanceList.length ? <ErrorState message={error} /> : null}
+
+      <section className="ds-grid-4" aria-label="Attendance metrics">
+        <MetricCard
+          label="Current Attendance"
+          value={latestPct === null ? '—' : `${latestPct}`}
+          unit={latestPct !== null ? '%' : undefined}
+          delta={latestPct === null ? 'No attendance record' : isLow ? 'Below 75% threshold' : 'Eligible for exams'}
+          deltaTone={latestPct === null ? 'flat' : isLow ? 'down' : 'up'}
+          accent={isLow ? 'var(--ember)' : 'var(--patina)'}
+          icon={<Clock3 size={16} />}
+        />
+        <MetricCard
+          label="Classes Attended"
+          value={latest?.classes_attended ?? '—'}
+          delta="Total attended"
+          accent="var(--tempered)"
+          icon={<CheckCircle2 size={16} />}
+        />
+        <MetricCard
+          label="Classes Conducted"
+          value={latest?.classes_conducted ?? '—'}
+          delta="Total held"
+          accent="var(--amber)"
+          icon={<CalendarCheck2 size={16} />}
+        />
+        <MetricCard
+          label="Attendance Status"
+          value={latestPct === null ? '—' : isLow ? 'At Risk' : 'Satisfactory'}
+          delta={latestPct === null ? 'No current status' : isLow ? 'De-barment risk' : 'Clear standing'}
+          deltaTone={isLow ? 'down' : 'up'}
+          accent={isLow ? 'var(--ember)' : 'var(--patina)'}
+          icon={<ShieldCheck size={16} />}
+        />
       </section>
 
-      <SectionCard title="Attendance Meter">
-        <ProgressBar value={latestPct} label="Overall Semester Attendance" color={isLow ? 'var(--danger)' : latestPct < 85 ? 'var(--warn)' : 'var(--teal)'} />
-        <p className="subtle" style={{ marginTop: '0.4rem', fontSize: '0.85rem' }}>
-          {isLow
-            ? '⚠️ Your attendance is below 75%. You need to attend upcoming classes consistently to avoid hall ticket restriction.'
-            : '✅ Good standing. Maintain your current attendance to stay above the 75% requirement.'}
-        </p>
+      <SectionCard title="Attendance Meter" subtitle="Real-time standing against the 75% institutional eligibility cutoff.">
+        {latestPct === null ? (
+          <EmptyState title="No attendance record" description="An attendance meter will appear when a semester record is available." />
+        ) : (
+          <>
+            <ProgressBar
+              value={latestPct}
+              label="Overall Semester Attendance"
+              color={isLow ? '#ef4444' : latestPct < 85 ? '#f59e0b' : '#10b981'}
+            />
+            <p className="fg-cap" style={{ marginTop: 10, marginBottom: 0 }}>
+              {isLow
+                ? 'Attendance is below the 75% threshold. Check with your faculty advisor about next steps.'
+                : 'Attendance is currently above the 75% threshold.'}
+            </p>
+          </>
+        )}
       </SectionCard>
 
-      <section className="grid two">
-        <SectionCard title="Attendance Percentage Trend">
-          <ResponsiveContainer width="100%" height={280}>
-            <LineChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
-              <XAxis dataKey="label" stroke="var(--muted)" tick={{ fontSize: 12 }} />
-              <YAxis domain={[50, 100]} stroke="var(--muted)" tick={{ fontSize: 12 }} />
-              <Tooltip contentStyle={{ background: 'var(--paper)', border: '1px solid var(--line)', borderRadius: 10, color: 'var(--ink)' }} />
-              <Line type="monotone" dataKey="Percentage" stroke="#2fd4c4" strokeWidth={3} dot={{ r: 4 }} />
-            </LineChart>
-          </ResponsiveContainer>
-        </SectionCard>
+      <section className="ds-grid-2">
+        <ChartCard title="Attendance Percentage Trend" subtitle="Semester-over-semester participation percentage">
+          {chartData.length ? (
+            <ResponsiveContainer width="100%" height={260}>
+              <LineChart data={chartData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="label" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} />
+                <YAxis domain={[50, 100]} stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} />
+                <Tooltip contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }} />
+                <Line type="monotone" dataKey="Percentage" stroke="#5FA37F" strokeWidth={2.5} dot={{ r: 3 }} />
+              </LineChart>
+            </ResponsiveContainer>
+          ) : (
+            <EmptyState title="No attendance history" description="Attendance history will appear here when available." />
+          )}
+        </ChartCard>
 
-        <SectionCard title="Attended vs Conducted Classes">
-          <ResponsiveContainer width="100%" height={280}>
-            <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
-              <XAxis dataKey="label" stroke="var(--muted)" tick={{ fontSize: 11 }} />
-              <YAxis stroke="var(--muted)" tick={{ fontSize: 12 }} />
-              <Tooltip contentStyle={{ background: 'var(--paper)', border: '1px solid var(--line)', borderRadius: 10, color: 'var(--ink)' }} />
-              <Legend />
-              <Bar dataKey="Attended" fill="#2fd4c4" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Conducted" fill="#7c8cf8" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </SectionCard>
+        <ChartCard title="Attended vs Conducted Classes" subtitle="Class volume breakdown per semester">
+          {chartData.length ? (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={chartData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                <XAxis dataKey="label" stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 11 }} />
+                <YAxis stroke="var(--text-muted)" tick={{ fill: 'var(--text-subtle)', fontSize: 12 }} />
+                <Tooltip contentStyle={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 10, color: 'var(--text)' }} />
+                <Legend />
+                <Bar dataKey="Attended" fill="#5FA37F" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Conducted" fill="#5FA8C4" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <EmptyState title="No class totals" description="Class totals will appear here when available." />
+          )}
+        </ChartCard>
       </section>
 
-      {/* ── Edit Form (Only Faculty & Admin have official write access) ── */}
       {session?.role === 'faculty' || session?.role === 'admin' ? (
-        <SectionCard title="Official Attendance Record Entry (Faculty / Admin Access)">
-          <form className="edit-form" onSubmit={onSave}>
-            <div className="form-grid narrow">
-              <div className="field">
-                <span>Semester</span>
-                <input type="number" min="1" max="8" value={semester} onChange={(e) => setSemester(e.target.value)} />
-              </div>
-              <div className="field">
-                <span>Attendance %</span>
-                <input type="number" min="0" max="100" value={percentage} onChange={(e) => setPercentage(e.target.value)} />
-              </div>
-              <div className="field">
-                <span>Attended Classes</span>
-                <input type="number" min="0" value={attended} onChange={(e) => setAttended(e.target.value)} />
-              </div>
-              <div className="field">
-                <span>Conducted Classes</span>
-                <input type="number" min="0" value={conducted} onChange={(e) => setConducted(e.target.value)} />
-              </div>
+        <SectionCard title="Official Attendance Record Entry" subtitle="Faculty & Admin write access for semester attendance.">
+          <form className="edit-form" onSubmit={onSave} style={{ display: 'grid', gap: 14 }}>
+            <div className="ds-grid-4">
+              <FormField label="Semester" htmlFor="att-sem">
+                <input id="att-sem" type="number" min="1" max="8" value={semester} onChange={(e) => setSemester(e.target.value)} required />
+              </FormField>
+              <FormField label="Attendance %" htmlFor="att-pct">
+                <input id="att-pct" type="number" min="0" max="100" value={percentage} onChange={(e) => setPercentage(e.target.value)} required />
+              </FormField>
+              <FormField label="Attended Classes" htmlFor="att-att">
+                <input id="att-att" type="number" min="0" value={attended} onChange={(e) => setAttended(e.target.value)} required />
+              </FormField>
+              <FormField label="Conducted Classes" htmlFor="att-cond">
+                <input id="att-cond" type="number" min="0" value={conducted} onChange={(e) => setConducted(e.target.value)} required />
+              </FormField>
             </div>
-            {error ? <div className="error">{error}</div> : null}
-            {saveMessage ? <div className="success">{saveMessage}</div> : null}
-            <button className="btn btn-primary" type="submit" disabled={isSaving}>
+            {error ? <div className="fg-error" role="alert">{error}</div> : null}
+            {saveMessage ? <div className="fg-success" role="status">{saveMessage}</div> : null}
+            <button className="ds-btn ds-btn-primary" type="submit" disabled={isSaving} style={{ width: 'fit-content' }}>
               {isSaving ? 'Updating...' : 'Save Official Attendance Record'}
             </button>
           </form>
         </SectionCard>
       ) : (
         <SectionCard title="Institutional Attendance Record">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '0.5rem 0' }}>
-            <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(232,162,61,0.12)', color: 'var(--amber)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '18px', flexShrink: 0 }}>
-              🛡️
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="ds-empty-icon" style={{ marginBottom: 0 }}>
+              <ShieldCheck size={18} />
             </div>
             <div>
-              <div style={{ fontWeight: 600, color: 'var(--ink)' }}>Biometric / ERP Attendance Record</div>
-              <div style={{ fontSize: '0.85rem', color: 'var(--muted)', marginTop: '2px' }}>
-                Attendance is synchronized directly from departmental biometric/ERP logs and faculty registers. Students may track eligibility trends and shortage alerts.
-              </div>
+              <strong style={{ display: 'block', color: 'var(--text)' }}>Biometric / ERP Attendance Record</strong>
+              <p className="fg-cap" style={{ margin: '2px 0 0' }}>
+                Attendance is synchronized directly from departmental biometric/ERP logs and faculty registers.
+              </p>
             </div>
           </div>
         </SectionCard>

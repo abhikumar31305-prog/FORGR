@@ -155,16 +155,16 @@ export function LoginPage() {
 
           <div className="forgr-gauge-row">
             <div className="forgr-gauge-item">
-              <div className="forgr-num">5,000+</div>
-              <div className="forgr-lbl">Profiles indexed</div>
+              <div className="forgr-num">360°</div>
+              <div className="forgr-lbl">Student profiles</div>
             </div>
             <div className="forgr-gauge-item">
-              <div className="forgr-num">06</div>
-              <div className="forgr-lbl">Scoped roles</div>
+              <div className="forgr-num">RBAC</div>
+              <div className="forgr-lbl">Role-scoped access</div>
             </div>
             <div className="forgr-gauge-item">
-              <div className="forgr-num">JWT</div>
-              <div className="forgr-lbl">Secured sessions</div>
+              <div className="forgr-num">1</div>
+              <div className="forgr-lbl">Connected workspace</div>
             </div>
           </div>
         </div>
@@ -205,13 +205,14 @@ export function LoginPage() {
           </div>
 
           {/* Role tabs */}
-          <div className="forgr-role-tabs" role="tablist" aria-label="Sign in as" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+          <div className="forgr-role-tabs" role="group" aria-label="Choose your account role" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
             {(['student', 'faculty', 'placement', 'recruiter', 'parent', 'admin'] as RoleKey[]).map((role) => (
               <button
                 key={role}
                 className={`forgr-role-tab${activeRole === role ? ' active' : ''}`}
                 type="button"
                 onClick={() => handleRoleSwitch(role)}
+                aria-pressed={activeRole === role}
                 style={{ padding: '8px 4px', fontSize: '0.75rem' }}
               >
                 {role === 'student' && (
@@ -268,9 +269,12 @@ export function LoginPage() {
                 </span>
                 <input
                   id="forgr-email"
-                  type="text"
+                  type="email"
                   placeholder={copy.placeholder}
                   autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  required
                   value={email}
                   onChange={(e) => { setEmail(e.target.value); setError('') }}
                 />
@@ -300,6 +304,7 @@ export function LoginPage() {
                   type="button"
                   className="forgr-toggle-pw"
                   onClick={() => setShowPw(!showPw)}
+                  aria-label={showPw ? 'Hide password' : 'Show password'}
                 >
                   {showPw ? 'HIDE' : 'SHOW'}
                 </button>
@@ -307,10 +312,7 @@ export function LoginPage() {
             </div>
 
             {/* Remember / forgot */}
-            <div className="forgr-row-between">
-              <label className="forgr-remember">
-                <input type="checkbox" defaultChecked /> Remember this device
-              </label>
+            <div className="forgr-row-between forgr-forgot-row">
               <Link
                 to="/password-reset"
                 style={{ color: 'var(--amber)', cursor: 'pointer', fontSize: '0.82rem', textDecoration: 'none' }}

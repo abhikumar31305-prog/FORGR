@@ -45,8 +45,8 @@ export function UpdatePasswordModal({ isOpen, onClose }: UpdatePasswordModalProp
       setError('Please provide your current password.')
       return
     }
-    if (newPassword.length < 6) {
-      setError('New password must be at least 6 characters.')
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters.')
       return
     }
     if (newPassword !== confirmPassword) {
@@ -233,15 +233,16 @@ export function UpdatePasswordModal({ isOpen, onClose }: UpdatePasswordModalProp
               <label style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text)' }}>
                 New Password
               </label>
-              <span style={{ fontSize: '0.72rem', color: newPassword.length >= 6 ? '#5FA37F' : 'var(--text-subtle)' }}>
-                {newPassword.length >= 6 ? '✓ 6+ chars' : 'Min 6 characters'}
+              <span style={{ fontSize: '0.72rem', color: newPassword.length >= 8 ? '#5FA37F' : 'var(--text-subtle)' }}>
+                {newPassword.length >= 8 ? '✓ 8+ characters' : 'Minimum 8 characters'}
               </span>
             </div>
             <div style={{ position: 'relative' }}>
               <input
                 type={showNew ? 'text' : 'password'}
                 required
-                minLength={6}
+                minLength={8}
+                maxLength={128}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Create new password"
@@ -352,7 +353,7 @@ export function UpdatePasswordModal({ isOpen, onClose }: UpdatePasswordModalProp
             </button>
             <button
               type="submit"
-              disabled={isLoading || !currentPassword || !newPassword || newPassword !== confirmPassword}
+              disabled={isLoading || !currentPassword || newPassword.length < 8 || newPassword !== confirmPassword}
               style={{
                 flex: 1.5,
                 padding: '0.7rem',
@@ -362,8 +363,8 @@ export function UpdatePasswordModal({ isOpen, onClose }: UpdatePasswordModalProp
                 color: '#FFFFFF',
                 fontWeight: 700,
                 fontSize: '0.88rem',
-                cursor: isLoading || !currentPassword || !newPassword || newPassword !== confirmPassword ? 'not-allowed' : 'pointer',
-                opacity: isLoading || !currentPassword || !newPassword || newPassword !== confirmPassword ? 0.6 : 1,
+                cursor: isLoading || !currentPassword || newPassword.length < 8 || newPassword !== confirmPassword ? 'not-allowed' : 'pointer',
+                opacity: isLoading || !currentPassword || newPassword.length < 8 || newPassword !== confirmPassword ? 0.6 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

@@ -9,12 +9,12 @@ interface SectionCardProps {
 
 export function SectionCard({ title, subtitle, action, children }: SectionCardProps) {
   return (
-    <section className="card">
-      <div className="topbar">
+    <section className="card ui-section-card">
+      <div className="ui-section-header">
         <div>
           <h3 className="card-title">{title}</h3>
           {subtitle ? (
-            <p className="subtle" style={{ margin: '0.2rem 0 0', fontSize: '0.85rem' }}>
+            <p className="subtle ui-section-subtitle">
               {subtitle}
             </p>
           ) : null}

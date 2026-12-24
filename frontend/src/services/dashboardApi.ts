@@ -170,9 +170,9 @@ export async function getAdminDashboardData(
     highRiskStudents: raw.high_risk_students,
     lowAttendanceStudents: raw.low_attendance_students,
     placementReadyStudents: raw.placement_ready_students,
-    avgEmployability: raw.avg_employability ?? 74,
-    avgAttendance: raw.avg_attendance ?? 82,
-    avgCgpa: raw.avg_cgpa ?? 7.2,
+    avgEmployability: raw.avg_employability,
+    avgAttendance: raw.avg_attendance,
+    avgCgpa: raw.avg_cgpa,
     riskDistribution: raw.risk_distribution.map((d) => ({
       level: d.level as 'Low' | 'Medium' | 'High',
       students: d.students,

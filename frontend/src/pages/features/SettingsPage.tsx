@@ -1,32 +1,21 @@
 import { useState, type FormEvent } from 'react'
-import { SectionCard } from '../../components/ui/SectionCard'
+import { KeyRound, LogOut, Palette, User } from 'lucide-react'
+import { FormField, PageHeader, SectionCard, StatusBadge, ThemeToggle } from '../../components/ui'
 import { useAuth } from '../../context/useAuth'
+import { useTheme } from '../../context/ThemeContext'
 import { changePasswordApi } from '../../services/authApi'
 
 export function SettingsPage() {
   const { session, logout } = useAuth()
+  const { theme } = useTheme()
 
-  // Form states
-  const [name, setName] = useState(session?.name || '')
-  const [email] = useState(session?.email || '')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [isSavingPassword, setIsSavingPassword] = useState(false)
 
-  const [emailAlerts, setEmailAlerts] = useState(true)
-  const [weeklyDigest, setWeeklyDigest] = useState(true)
-  const [soundEffects, setSoundEffects] = useState(false)
-
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-
-  const onSaveProfile = (e: FormEvent) => {
-    e.preventDefault()
-    setMessage('')
-    setError('')
-    setMessage('Account settings updated successfully.')
-  }
 
   const onChangePassword = async (e: FormEvent) => {
     e.preventDefault()
@@ -37,8 +26,8 @@ export function SettingsPage() {
       setError('Please enter your current password.')
       return
     }
-    if (newPassword.length < 6) {
-      setError('New password must be at least 6 characters.')
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters.')
       return
     }
     if (newPassword !== confirmPassword) {
@@ -61,78 +50,83 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="grid stagger">
-      <header className="dashboard-hero">
-        <p className="eyebrow">Settings & Control Panel</p>
-        <h2 className="headline" style={{ fontSize: '1.8rem' }}>Account & System Preferences</h2>
-        <p className="subtle">Manage your profile, change security credentials, and configure notifications.</p>
-      </header>
+    <div className="ds-stack">
+      <PageHeader
+        eyebrow="Settings & Account"
+        title="Account & Workspace Preferences"
+        subtitle="Manage your identity details, security credentials, and interface theme."
+        actions={
+          <button type="button" className="ds-btn ds-btn-secondary" onClick={logout}>
+            <LogOut size={15} />
+            Sign out
+          </button>
+        }
+      />
 
-      <section className="grid two">
-        <SectionCard title="Account Details">
-          <form className="edit-form" onSubmit={onSaveProfile}>
-            <div className="field">
-              <span>Full Name</span>
-              <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+      <section className="ds-grid-2">
+        <SectionCard
+          title="Account Details"
+          subtitle="Authenticated session identity and role scope."
+          action={<User size={16} style={{ color: 'var(--text-muted)' }} />}
+        >
+          <dl className="ui-account-details">
+            <div><dt>Full name</dt><dd>{session?.name || '—'}</dd></div>
+            <div><dt>Email address</dt><dd>{session?.email || '—'}</dd></div>
+            <div>
+              <dt>Role</dt>
+              <dd><StatusBadge tone="info">{session?.role.replace('_', ' ').toUpperCase() ?? 'USER'}</StatusBadge></dd>
             </div>
-
-            <div className="field">
-              <span>Email Address</span>
-              <input type="email" value={email} disabled style={{ opacity: 0.7 }} />
-            </div>
-
-            <div className="form-grid">
-              <div className="field">
-                <span>Role</span>
-                <input type="text" value={session?.role.replace('_', ' ') ?? 'User'} disabled style={{ opacity: 0.7 }} />
-              </div>
-              <div className="field">
-                <span>Student / User ID</span>
-                <input type="text" value={session?.studentId || session?.id || '—'} disabled style={{ opacity: 0.7 }} />
-              </div>
-            </div>
-
-            <button className="btn btn-primary" type="submit" style={{ width: 'fit-content' }}>
-              Save Account Profile
-            </button>
-          </form>
+            <div><dt>Linked profile ID</dt><dd>{session?.studentId || '—'}</dd></div>
+          </dl>
         </SectionCard>
 
-        <SectionCard title="Security & Password">
-          <form className="edit-form" onSubmit={onChangePassword}>
-            <div className="field">
-              <span>Current Password</span>
+        <SectionCard
+          title="Security & Password"
+          subtitle="Update your account password (minimum 8 characters)."
+          action={<KeyRound size={16} style={{ color: 'var(--text-muted)' }} />}
+        >
+          <form className="edit-form" onSubmit={onChangePassword} style={{ display: 'grid', gap: 14 }}>
+            <FormField label="Current Password" htmlFor="set-current-pw">
               <input
+                id="set-current-pw"
                 type="password"
                 placeholder="••••••••"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
+                required
               />
-            </div>
+            </FormField>
 
-            <div className="form-grid">
-              <div className="field">
-                <span>New Password</span>
+            <div className="ds-grid-2">
+              <FormField label="New Password" htmlFor="set-new-pw" hint="Min 8 chars">
                 <input
+                  id="set-new-pw"
                   type="password"
-                  placeholder="Min 6 characters"
+                  placeholder="At least 8 characters"
+                  minLength={8}
+                  maxLength={128}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
+                  required
                 />
-              </div>
-              <div className="field">
-                <span>Confirm New Password</span>
+              </FormField>
+              <FormField label="Confirm New Password" htmlFor="set-confirm-pw">
                 <input
+                  id="set-confirm-pw"
                   type="password"
                   placeholder="Repeat new password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
                 />
-              </div>
+              </FormField>
             </div>
 
+            {error ? <div className="fg-error" role="alert">{error}</div> : null}
+            {message ? <div className="fg-success" role="status">{message}</div> : null}
+
             <button
-              className="btn btn-primary"
+              className="ds-btn ds-btn-primary"
               type="submit"
               disabled={isSavingPassword}
               style={{ width: 'fit-content' }}
@@ -143,43 +137,31 @@ export function SettingsPage() {
         </SectionCard>
       </section>
 
-      <SectionCard title="Notification & Preference Options">
-        <div style={{ display: 'grid', gap: '1rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', cursor: 'pointer' }}>
-            <input type="checkbox" checked={emailAlerts} onChange={(e) => setEmailAlerts(e.target.checked)} style={{ width: '18px', height: '18px' }} />
+      <section className="ds-grid-2">
+        <SectionCard
+          title="Appearance & Theme"
+          subtitle="Switch between Light-first workspace and Dark content mode."
+          action={<Palette size={16} style={{ color: 'var(--text-muted)' }} />}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
             <div>
-              <strong>Email Risk Alerts</strong>
-              <p className="subtle" style={{ margin: 0, fontSize: '0.85rem' }}>Receive instant email notifications when attendance or backlog risk increases.</p>
+              <strong style={{ display: 'block', color: 'var(--text)' }}>
+                Active theme: {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
+              </strong>
+              <p className="fg-cap" style={{ margin: '2px 0 0' }}>
+                Persists automatically across sessions in your browser.
+              </p>
             </div>
-          </label>
+            <ThemeToggle />
+          </div>
+        </SectionCard>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', cursor: 'pointer' }}>
-            <input type="checkbox" checked={weeklyDigest} onChange={(e) => setWeeklyDigest(e.target.checked)} style={{ width: '18px', height: '18px' }} />
-            <div>
-              <strong>Weekly Performance Digest</strong>
-              <p className="subtle" style={{ margin: 0, fontSize: '0.85rem' }}>Get a weekly summary of CGPA, skills, and placement readiness updates.</p>
-            </div>
-          </label>
-
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', cursor: 'pointer' }}>
-            <input type="checkbox" checked={soundEffects} onChange={(e) => setSoundEffects(e.target.checked)} style={{ width: '18px', height: '18px' }} />
-            <div>
-              <strong>Dashboard Interaction Haptics / Sounds</strong>
-              <p className="subtle" style={{ margin: 0, fontSize: '0.85rem' }}>Enable subtle audio feedback when saving changes.</p>
-            </div>
-          </label>
-        </div>
-      </SectionCard>
-
-      {error ? <div className="error">{error}</div> : null}
-      {message ? <div className="success">{message}</div> : null}
-
-      <SectionCard title="Session Control">
-        <p className="subtle">Active session ID: {session?.accessToken.slice(0, 20)}...</p>
-        <button className="btn btn-ghost" type="button" onClick={logout} style={{ color: 'var(--danger)', borderColor: 'rgba(240, 84, 106, 0.3)' }}>
-          Sign Out of FORGR Platform
-        </button>
-      </SectionCard>
+        <SectionCard title="Notifications" subtitle="Institutional alert delivery.">
+          <p className="fg-cap" style={{ margin: 0 }}>
+            Notification delivery preferences are managed by your institution administrator and are not currently configurable from this page.
+          </p>
+        </SectionCard>
+      </section>
     </div>
   )
 }

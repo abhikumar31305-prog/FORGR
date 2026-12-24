@@ -9,6 +9,7 @@ import { filterVerifiedAchievements } from '../../utils/proof'
 import { evaluatePlacementTier } from '../../utils/placementTier'
 import { getScoreHistory, getStudentStreak, getWeeklyChallengeActivity, recordScoreSnapshot, type ScoreHistoryPoint } from '../../utils/dailyChallenge'
 import { DailyChallengeCard } from '../../components/student/DailyChallengeCard'
+import { ErrorState, PageHeader, SkeletonLoader, StatusBadge, riskToTone } from '../../components/ui'
 import { generateVerifiedResumePdf } from '../../utils/pdfGenerator'
 
 function skillsToText(skills: StudentProfile['skills']) {
@@ -166,9 +167,22 @@ export function StudentDashboardPage() {
     }
   }
 
-  if (isLoading) return <div className="fg-loading">Loading student dashboard...</div>
-  if (error && !data) return <div className="fg-error">{error}</div>
-  if (!data) return <div className="fg-error">Unknown dashboard error.</div>
+  if (isLoading) {
+    return (
+      <div className="ds-stack">
+        <SkeletonLoader type="card" />
+        <div className="ds-grid-4">
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+          <SkeletonLoader type="card" />
+        </div>
+        <SkeletonLoader type="card" />
+      </div>
+    )
+  }
+  if (error && !data) return <ErrorState title="Unable to load student workspace" message={error} />
+  if (!data) return <ErrorState title="Dashboard unavailable" message="Unknown dashboard error." />
 
   const empScore = Math.min(100, Math.round(data.employabilityScore + readinessBonus))
   const certs = data.portfolio?.certifications ?? 0
@@ -224,85 +238,30 @@ export function StudentDashboardPage() {
   }
 
   return (
-    <div className="fg-panel-enter">
-      {/* ── Student Greeting & Action Header ── */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 16,
-          marginBottom: '22px',
-        }}
-      >
-        <div>
-          <div style={{ fontSize: '11.5px', color: 'var(--ember)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.6px' }}>
-            Dashboard
-          </div>
-          <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--off-white)', margin: '4px 0 6px' }}>
-            {(() => {
-              const hour = new Date().getHours()
-              const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
-              const studentName = activeStudent?.name || session?.studentId || 'Student'
-              return `${timeGreeting}, ${studentName}`
-            })()}
-          </h2>
-          <div style={{ fontSize: '13.5px', color: 'var(--grey)' }}>
-            Here's your current academic and placement overview.
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {/* Continuous Activity Streak Flame Badge */}
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '7px 14px',
-              borderRadius: 20,
-              background: 'rgba(255, 90, 40, 0.12)',
-              border: '1.5px solid var(--ember)',
-              color: 'var(--ember)',
-              fontSize: '13px',
-              fontWeight: 800,
-              boxShadow: '0 2px 8px rgba(255, 90, 40, 0.15)',
-            }}
-            title="Consecutive days of platform activity & study"
-          >
-            <span style={{ fontSize: '16px' }}>🔥</span>
-            <span>{streak} Day Streak</span>
-          </div>
-
-          {/* 1-Click ATS-Ready Resume PDF Download */}
-          <button
-            type="button"
-            onClick={handleDownloadResume}
-            className="fg-btn-primary"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 18px',
-              fontSize: '13px',
-              fontWeight: 700,
-              background: 'linear-gradient(135deg, var(--ember) 0%, #E87A3D 100%)',
-              boxShadow: '0 4px 14px rgba(255, 90, 40, 0.25)',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-            <span>Download ATS Resume (PDF)</span>
-          </button>
-        </div>
-      </div>
+    <div className="ds-stack fg-panel-enter">
+      <PageHeader
+        eyebrow="Student Workspace"
+        title={(() => {
+          const hour = new Date().getHours()
+          const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
+          const studentName = activeStudent?.name || session?.studentId || 'Student'
+          return `${timeGreeting}, ${studentName}`
+        })()}
+        subtitle={`${activeStudent?.department ?? 'Engineering'} · Year ${activeStudent?.year ?? 3} · Track your academics, verified portfolio, and placement readiness.`}
+        actions={
+          <>
+            <StatusBadge tone="warning">
+              🔥 {streak} Day Streak
+            </StatusBadge>
+            <StatusBadge tone={riskToTone(data.overallRisk)} dot>
+              Risk: {data.overallRisk}
+            </StatusBadge>
+            <button type="button" onClick={handleDownloadResume} className="ds-btn ds-btn-primary">
+              Download ATS Resume (PDF)
+            </button>
+          </>
+        }
+      />
 
       {/* ── Stat overview cards ── */}
       <div className="fg-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '14px', marginBottom: '22px' }}>
